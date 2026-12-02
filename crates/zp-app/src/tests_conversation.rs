@@ -124,7 +124,7 @@ fn assistant(text: &str) -> AgentMessage {
 }
 
 /// Writes a two-message session for `project` into the data directory.
-fn write_session(data: &TempDir, project: &Path, first: &str) -> PathBuf {
+pub(crate) fn write_session(data: &TempDir, project: &Path, first: &str) -> PathBuf {
     let manager = SessionManager::new(zp_core::paths::sessions_dir(data.path()));
     let mut session = manager.create(project);
     session.append_message(AgentMessage::user(first)).unwrap();

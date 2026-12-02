@@ -39,6 +39,8 @@ mod tests_conversation;
 #[cfg(test)]
 mod tests_git;
 #[cfg(test)]
+mod tests_panes;
+#[cfg(test)]
 mod tests_permissions;
 #[cfg(test)]
 mod tests_settings;

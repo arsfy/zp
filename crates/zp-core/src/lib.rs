@@ -17,6 +17,7 @@ pub mod fs;
 pub mod git;
 pub mod logging;
 pub mod model_catalog;
+pub mod panes;
 pub mod paths;
 pub mod permissions;
 pub mod plan;

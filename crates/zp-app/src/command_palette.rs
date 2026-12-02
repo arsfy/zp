@@ -28,6 +28,10 @@ pub fn commands() -> Vec<PaletteCommand> {
         command("Next Tab", Box::new(actions::NextTab)),
         command("Previous Tab", Box::new(actions::PreviousTab)),
         command("Close Tab", Box::new(actions::CloseTab)),
+        command("Split Right", Box::new(actions::SplitRight)),
+        command("Split Left", Box::new(actions::SplitLeft)),
+        command("Split Up", Box::new(actions::SplitUp)),
+        command("Split Down", Box::new(actions::SplitDown)),
         command("Toggle Sidebar", Box::new(actions::ToggleSidebar)),
         command("Toggle Changes Panel", Box::new(actions::ToggleRightPanel)),
         command(

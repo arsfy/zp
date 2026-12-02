@@ -111,6 +111,9 @@ pub struct ProjectUiState {
     pub dismissed_todo_calls: BTreeMap<String, BTreeSet<String>>,
     /// Index of the active tab.
     pub active_tab: usize,
+    /// How the conversation area is split into panes; `None` for a single pane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panes: Option<crate::panes::PaneNode>,
     /// Whether the user trusts the project; `None` until asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
@@ -141,6 +144,16 @@ pub struct TabState {
     /// Pinned tabs stay at the front.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// The pane showing the tab (see [`ProjectUiState::panes`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pane: crate::panes::PaneId,
+    /// Whether it is the tab its pane shows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pane_active: bool,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// Everything in `state.json`.

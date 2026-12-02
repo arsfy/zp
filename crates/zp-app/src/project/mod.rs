@@ -1,11 +1,13 @@
 //! The window of one project: sessions sidebar, conversation tabs, changes panel and
 //! status bar.
 
+mod panes;
 mod session_delete_dialog;
 mod sidebar;
 mod tabs;
 mod terminal_panel;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -15,13 +17,14 @@ use gpui::{
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use zp_core::app_state::PanelLayout;
+use zp_core::panes::{PaneId, PaneNode, SplitDirection};
 use zp_core::settings::{PanelSettings, PanelSide};
 use zp_session::{Session, SessionManager};
 
 use crate::actions::{
     ActivateTab, CancelRename, ClearSessionSearch, ConfirmRename, NewChat, NextTab, OpenFolder,
     OpenSelectedSession, PROJECT_CONTEXT, PreviousTab, SelectNextSession, SelectPreviousSession,
-    ToggleRightPanel, ToggleSessionTree, ToggleSidebar,
+    SplitDown, SplitLeft, SplitRight, SplitUp, ToggleRightPanel, ToggleSessionTree, ToggleSidebar,
 };
 use crate::changes_panel::{ChangesMode, ChangesPanel, ChangesPanelEvent};
 use crate::context_menu::ContextMenu;
@@ -31,6 +34,7 @@ use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{CUSTOM_TITLE_BAR, title_bar};
 use crate::workspace::{self, Workspaces};
 
+pub use panes::PaneDrop;
 pub use tabs::Tab;
 
 const SIDEBAR_WIDTH: (f32, f32) = (160.0, 480.0);
@@ -143,6 +147,8 @@ struct OpenPalette {
 
 struct OpenDiff {
     view: Entity<DiffView>,
+    /// The pane it is shown in, over its conversation.
+    pane: PaneId,
     _events: Subscription,
 }
 
@@ -158,8 +164,17 @@ pub struct ProjectWindow {
     name: String,
     branch: Option<String>,
     layout: PanelLayout,
+    /// Every tab; each pane shows its own tabs in this order.
     tabs: Vec<Tab>,
+    /// The active tab: the one shown in the focused pane.
     active: usize,
+    /// How the conversation area is split into panes.
+    panes: PaneNode,
+    /// The conversation each pane shows.
+    pane_active: HashMap<PaneId, gpui::EntityId>,
+    next_pane: PaneId,
+    /// Where a dragged tab would land: a pane and the part of it under the pointer.
+    pane_drop: Option<(PaneId, PaneDrop)>,
     sidebar: sidebar::Sidebar,
     menu: Option<OpenMenu>,
     rename: Option<Rename>,
@@ -409,6 +424,10 @@ impl ProjectWindow {
             layout,
             tabs: Vec::new(),
             active: 0,
+            panes: PaneNode::default(),
+            pane_active: HashMap::new(),
+            next_pane: 1,
+            pane_drop: None,
             sidebar: sidebar::Sidebar::new(search),
             menu: None,
             rename: None,
@@ -528,6 +547,7 @@ impl ProjectWindow {
         view.read(cx).focus_handle(cx).focus(window, cx);
         self.diff = Some(OpenDiff {
             view,
+            pane: self.focused_pane(),
             _events: events,
         });
         cx.notify();
@@ -747,15 +767,8 @@ impl ProjectWindow {
             .flex_col()
             .on_drag_move(cx.listener(Self::on_terminal_resize))
             .on_drag_move(cx.listener(Self::on_terminal_list_resize))
-            .child(self.render_tab_bar(cx))
             .when(!self.terminal_maximized(), |this| {
-                this.child(match &self.diff {
-                    Some(diff) => div().flex_1().min_h_0().child(diff.view.clone()),
-                    None => div()
-                        .flex_1()
-                        .min_h_0()
-                        .children(self.active_conversation().cloned()),
-                })
+                this.child(div().flex_1().min_h_0().child(self.render_panes(cx)))
             })
             .children(self.render_terminal_panel(cx))
     }
@@ -1184,8 +1197,19 @@ impl Render for ProjectWindow {
             .on_action(cx.listener(Self::toggle_session_tree))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, action: &ActivateTab, window, cx| {
-                let index = action.0.min(this.tabs.len().saturating_sub(1));
-                this.activate_tab(index, window, cx);
+                this.activate_nth_tab(action.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitLeft, window, cx| {
+                this.split_new_chat(SplitDirection::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split_new_chat(SplitDirection::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitUp, window, cx| {
+                this.split_new_chat(SplitDirection::Up, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split_new_chat(SplitDirection::Down, window, cx)
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(

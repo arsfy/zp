@@ -334,6 +334,7 @@ pub fn run(out: PathBuf) {
             .unwrap();
     }
     tabs_and_history(&mut cx, &data_dir_of(&data), &root, &out);
+    split_panes(&mut cx, &root, &out);
     changes(&mut cx, &faux, &out);
     approvals(&mut cx, &faux, &out);
     settings_pages(&mut cx, &out);
@@ -1058,6 +1059,52 @@ fn tabs_and_history(
     cx.capture_screenshot(any)
         .unwrap()
         .save(out.join("10-session-menu.png"))
+        .unwrap();
+}
+
+/// The tabs of the previous scene split into three panes, then a tab dragged over a
+/// pane's edge.
+fn split_panes(cx: &mut VisualTestAppContext, root: &std::path::Path, out: &std::path::Path) {
+    let window = cx
+        .open_offscreen_window(size(px(1280.), px(820.)), |window, cx| {
+            cx.new(|cx| ProjectWindow::new(root.to_path_buf(), window, cx))
+        })
+        .unwrap();
+    pump(cx, Duration::from_millis(200));
+    let any = window.into();
+    cx.update_window(any, |_, window, cx| {
+        let view = window.root::<ProjectWindow>().flatten().unwrap();
+        view.update(cx, |view, cx| {
+            let pane = view.focused_pane();
+            view.split_with_tab(1, pane, zp_core::panes::SplitDirection::Right, window, cx);
+            view.split_new_chat(zp_core::panes::SplitDirection::Down, window, cx);
+        });
+    })
+    .unwrap();
+    pump(cx, Duration::from_millis(200));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("10a-split-panes.png"))
+        .unwrap();
+
+    // Drag the top right pane's tab over the left edge of the left pane.
+    let (from, to) = (point(px(838.), px(54.)), point(px(275.), px(300.)));
+    cx.simulate_mouse_down(any, from, MouseButton::Left, Modifiers::none());
+    for step in 1..=5 {
+        let t = step as f32 / 5.0;
+        let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        cx.simulate_mouse_move(any, at, MouseButton::Left, Modifiers::none());
+        pump(cx, Duration::from_millis(20));
+    }
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("10b-split-drop-target.png"))
+        .unwrap();
+    cx.simulate_mouse_up(any, to, MouseButton::Left, Modifiers::none());
+    pump(cx, Duration::from_millis(100));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("10c-split-dropped.png"))
         .unwrap();
 }
 

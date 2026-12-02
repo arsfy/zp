@@ -2481,6 +2481,8 @@ impl ConversationView {
             .child(
                 div()
                     .flex()
+                    // In a narrow pane the hint and send button wrap below the pickers.
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .px_2()
@@ -2501,30 +2503,38 @@ impl ConversationView {
                     .when(self.plan.is_enabled(), |this| {
                         this.child(self.render_plan_chip(cx))
                     })
-                    .child(div().flex_1())
                     .child(
                         div()
-                            .mr_2()
-                            .text_size(px(11.))
-                            .text_color(colors.text_muted)
-                            .child(if self.running {
-                                "Esc to stop".to_owned()
-                            } else if self.plan.blocks_prompt(false) {
-                                String::new()
-                            } else {
-                                match crate::actions::shortcut_keys("zp::SendMessage", cx) {
-                                    Some(keys) if keys == KEY_SEND => format!(
-                                        "Shift+{} for newline",
-                                        crate::ui::shortcut_label(&keys)
-                                    ),
-                                    Some(keys) => {
-                                        format!("{} to send", crate::ui::shortcut_label(&keys))
-                                    }
-                                    None => String::new(),
-                                }
-                            }),
-                    )
-                    .child(action),
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .mr_2()
+                                    .text_size(px(11.))
+                                    .text_color(colors.text_muted)
+                                    .child(if self.running {
+                                        "Esc to stop".to_owned()
+                                    } else if self.plan.blocks_prompt(false) {
+                                        String::new()
+                                    } else {
+                                        match crate::actions::shortcut_keys("zp::SendMessage", cx) {
+                                            Some(keys) if keys == KEY_SEND => format!(
+                                                "Shift+{} for newline",
+                                                crate::ui::shortcut_label(&keys)
+                                            ),
+                                            Some(keys) => {
+                                                format!(
+                                                    "{} to send",
+                                                    crate::ui::shortcut_label(&keys)
+                                                )
+                                            }
+                                            None => String::new(),
+                                        }
+                                    }),
+                            )
+                            .child(action),
+                    ),
             );
         self.floating_composer(notes, input, cx)
     }
@@ -2551,6 +2561,8 @@ impl ConversationView {
             )
             .child(
                 div()
+                    .max_w_full()
+                    .truncate()
                     .text_color(colors.text_muted)
                     .child(zp_core::project::tilde_path(&self.root)),
             )
