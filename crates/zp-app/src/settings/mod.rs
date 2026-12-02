@@ -18,7 +18,7 @@ use gpui::{
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_area, text_input};
 use zp_ai::{CacheRetention, ThinkingLevel};
 use zp_core::permissions::{PermissionMode, ReviewBackend};
-use zp_core::settings::{BlockDisplay, ThemeChoice, TranscriptSettings};
+use zp_core::settings::{BlockDisplay, PanelSide, ThemeChoice, TranscriptSettings};
 
 use crate::review_model_picker::{ReviewModelEvent, ReviewModelPicker};
 use crate::store::{AppModels, AppSettings};
@@ -519,6 +519,18 @@ impl SettingsWindow {
         self.report(result, cx);
     }
 
+    /// Docks the sessions sidebar (`sessions`) or the changes panel to `side`.
+    pub fn set_panel_side(&mut self, sessions: bool, side: PanelSide, cx: &mut Context<Self>) {
+        let result = AppSettings::update(cx, |s| {
+            if sessions {
+                s.panels.sessions = Some(side);
+            } else {
+                s.panels.changes = Some(side);
+            }
+        });
+        self.report(result, cx);
+    }
+
     /// Sets whether `block`s start expanded and collapse when done.
     pub fn set_transcript_display(
         &mut self,
@@ -842,6 +854,7 @@ impl SettingsWindow {
     fn render_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = AppSettings::get(cx).theme.unwrap_or_default();
         let transcript = AppSettings::transcript(cx);
+        let panels = AppSettings::panels(cx);
         let themes = [
             (
                 ThemeChoice::System,
@@ -861,6 +874,35 @@ impl SettingsWindow {
                         radio(("theme", index), label, description, theme == current, cx)
                             .on_click(cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)))
                     }),
+            )
+            .child(section(
+                "Panel positions",
+                "Which side of the project window each panel is docked to. Panels on the same side sit next to each other, the session list outermost.",
+                cx,
+            ))
+            .children(
+                [
+                    (true, "panel-sessions", "Session list", panels.sessions()),
+                    (false, "panel-changes", "Changes", panels.changes()),
+                ]
+                .into_iter()
+                .map(|(sessions, id, label, current)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().w(px(110.)).flex_shrink_0().child(label))
+                        .child(segmented(
+                            id,
+                            PanelSide::ALL
+                                .iter()
+                                .map(|side| (side.label().to_owned(), *side == current)),
+                            cx,
+                            move |this, index, cx| {
+                                this.set_panel_side(sessions, PanelSide::ALL[index], cx)
+                            },
+                        ))
+                }),
             )
             .child(section(
                 "Conversation details",

@@ -372,7 +372,11 @@ impl ProjectWindow {
         cx.notify();
     }
 
-    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_sidebar(
+        &self,
+        side: zp_core::settings::PanelSide,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let radius = cx.theme().metrics.radius;
         let now_ms = zp_ai::now_ms();
@@ -498,7 +502,10 @@ impl ProjectWindow {
             .flex()
             .flex_col()
             .bg(colors.surface)
-            .border_r_1()
+            .map(|this| match side {
+                zp_core::settings::PanelSide::Left => this.border_r_1(),
+                zp_core::settings::PanelSide::Right => this.border_l_1(),
+            })
             .border_color(colors.border)
             // The custom title row already shows the project name.
             .when(!CUSTOM_TITLE_BAR, |this| {

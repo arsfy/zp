@@ -58,11 +58,11 @@ pub struct WindowGeometry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PanelLayout {
-    /// Whether the left sidebar is shown.
+    /// Whether the sessions sidebar is shown (docked per `Settings::panels`).
     pub sidebar_visible: bool,
     /// Sidebar width in pixels.
     pub sidebar_width: f32,
-    /// Whether the right (changes) panel is shown.
+    /// Whether the changes panel is shown (docked per `Settings::panels`).
     pub right_panel_visible: bool,
     /// Right panel width in pixels.
     pub right_panel_width: f32,

@@ -132,6 +132,13 @@ impl AppSettings {
             .unwrap_or_default()
     }
 
+    /// Which window edge each side panel is docked to.
+    pub fn panels(cx: &App) -> zp_core::settings::PanelSettings {
+        cx.try_global::<Self>()
+            .map(|this| this.settings.panels)
+            .unwrap_or_default()
+    }
+
     /// Changes the settings, saves them and applies them to the running app. Nothing
     /// changes when they cannot be saved, or when the file cannot be read: writing what is
     /// in memory over a hand-edited file with a mistake would silently drop the edits.

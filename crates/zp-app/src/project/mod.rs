@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use zp_core::app_state::PanelLayout;
+use zp_core::settings::{PanelSettings, PanelSide};
 use zp_session::{Session, SessionManager};
 
 use crate::actions::{
@@ -25,7 +26,7 @@ use crate::actions::{
 use crate::changes_panel::{ChangesMode, ChangesPanel, ChangesPanelEvent};
 use crate::context_menu::ContextMenu;
 use crate::diff_view::{DiffItem, DiffLayout, DiffView, DiffViewEvent};
-use crate::store::{AppPaths, AppStore};
+use crate::store::{AppPaths, AppSettings, AppStore};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::{CUSTOM_TITLE_BAR, title_bar};
 use crate::workspace::{self, Workspaces};
@@ -42,8 +43,67 @@ const RESIZE_HANDLE_WIDTH: f32 = 8.0;
 /// Which panel a resize drag moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelEdge {
+    /// The sessions sidebar.
     Sidebar,
+    /// The changes panel.
     Right,
+}
+
+impl PanelEdge {
+    fn other(self) -> Self {
+        match self {
+            Self::Sidebar => Self::Right,
+            Self::Right => Self::Sidebar,
+        }
+    }
+
+    /// The window edge the panel is docked to.
+    fn side(self, sides: &PanelSettings) -> PanelSide {
+        match self {
+            Self::Sidebar => sides.sessions(),
+            Self::Right => sides.changes(),
+        }
+    }
+
+    fn visible(self, layout: &PanelLayout) -> bool {
+        match self {
+            Self::Sidebar => layout.sidebar_visible,
+            Self::Right => layout.right_panel_visible,
+        }
+    }
+
+    fn width(self, layout: &PanelLayout) -> f32 {
+        match self {
+            Self::Sidebar => layout.sidebar_width,
+            Self::Right => layout.right_panel_width,
+        }
+    }
+
+    fn width_mut(self, layout: &mut PanelLayout) -> &mut f32 {
+        match self {
+            Self::Sidebar => &mut layout.sidebar_width,
+            Self::Right => &mut layout.right_panel_width,
+        }
+    }
+
+    /// Minimum and maximum width.
+    fn limits(self) -> (f32, f32) {
+        match self {
+            Self::Sidebar => SIDEBAR_WIDTH,
+            Self::Right => RIGHT_PANEL_WIDTH,
+        }
+    }
+
+    /// Width of the visible panels between this panel and its window edge. When both
+    /// panels share an edge, the sessions sidebar is the outer one.
+    fn outer_offset(self, layout: &PanelLayout, sides: &PanelSettings) -> f32 {
+        let other = self.other();
+        if self == Self::Right && other.visible(layout) && other.side(sides) == self.side(sides) {
+            other.width(layout)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Drag payload of a panel resize handle.
@@ -522,6 +582,7 @@ impl ProjectWindow {
         let PanelResize(edge) = *event.drag(cx);
         resize_layout(
             &mut self.layout,
+            &AppSettings::panels(cx),
             edge,
             event.event.position.x.as_f32(),
             window.viewport_size().width.as_f32(),
@@ -654,8 +715,11 @@ impl ProjectWindow {
     /// is drawn, the cursor changes, and pressing anywhere on the border line starts the
     /// resize. Laid over the whole panel row (after the center column), so neither the
     /// panel nor the center covers it.
-    fn resize_handle(&self, edge: PanelEdge) -> impl IntoElement {
+    fn resize_handle(&self, edge: PanelEdge, sides: &PanelSettings) -> impl IntoElement {
         let half = RESIZE_HANDLE_WIDTH / 2.0;
+        // The panel's border is its innermost pixel column.
+        let border = edge.outer_offset(&self.layout, sides) + edge.width(&self.layout);
+        let inset = px(border - 0.5 - half);
         div()
             .id(match edge {
                 PanelEdge::Sidebar => "resize-sidebar",
@@ -665,11 +729,9 @@ impl ProjectWindow {
             .top_0()
             .bottom_0()
             .w(px(RESIZE_HANDLE_WIDTH))
-            .map(|this| match edge {
-                // The sidebar's border is its last pixel column.
-                PanelEdge::Sidebar => this.left(px(self.layout.sidebar_width - 0.5 - half)),
-                // The right panel's border is its first pixel column.
-                PanelEdge::Right => this.right(px(self.layout.right_panel_width - 0.5 - half)),
+            .map(|this| match edge.side(sides) {
+                PanelSide::Left => this.left(inset),
+                PanelSide::Right => this.right(inset),
             })
             .cursor_col_resize()
             .on_drag(PanelResize(edge), |_, _, _, cx| cx.new(|_| NoPreview))
@@ -698,7 +760,7 @@ impl ProjectWindow {
             .children(self.render_terminal_panel(cx))
     }
 
-    fn render_right_panel(&self, cx: &App) -> impl IntoElement {
+    fn render_right_panel(&self, side: PanelSide, cx: &App) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         div()
             .id("right-panel")
@@ -706,9 +768,25 @@ impl ProjectWindow {
             .h_full()
             .flex_shrink_0()
             .bg(colors.surface)
-            .border_l_1()
+            .map(|this| match side {
+                PanelSide::Left => this.border_r_1(),
+                PanelSide::Right => this.border_l_1(),
+            })
             .border_color(colors.border)
             .child(self.changes.clone())
+    }
+
+    fn render_panel(
+        &self,
+        edge: PanelEdge,
+        sides: &PanelSettings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let side = edge.side(sides);
+        match edge {
+            PanelEdge::Sidebar => self.render_sidebar(side, cx).into_any_element(),
+            PanelEdge::Right => self.render_right_panel(side, cx).into_any_element(),
+        }
     }
 
     fn render_title_bar(&self, cx: &App) -> impl IntoElement {
@@ -747,6 +825,7 @@ impl ProjectWindow {
     fn render_sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let open = self.layout.sidebar_visible;
+        let on_right = AppSettings::panels(cx).sessions() == PanelSide::Right;
         let icon = if open {
             colors.accent
         } else {
@@ -778,7 +857,21 @@ impl ProjectWindow {
                     .rounded(px(2.))
                     .border_1()
                     .border_color(icon)
-                    .child(div().w(px(4.)).h_full().border_r_1().border_color(icon)),
+                    .flex()
+                    .when(on_right, |this| this.justify_end())
+                    .child(
+                        div()
+                            .w(px(4.))
+                            .h_full()
+                            .map(|this| {
+                                if on_right {
+                                    this.border_l_1()
+                                } else {
+                                    this.border_r_1()
+                                }
+                            })
+                            .border_color(icon),
+                    ),
             )
             .on_click(
                 cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
@@ -1031,28 +1124,28 @@ pub(crate) fn new_session(root: &Path, cx: &App) -> Session {
 }
 
 /// Sets a panel width from the pointer position (in window coordinates), keeping the
-/// center column usable.
-pub fn resize_layout(layout: &mut PanelLayout, edge: PanelEdge, pointer_x: f32, window_width: f32) {
-    match edge {
-        PanelEdge::Sidebar => {
-            let right = if layout.right_panel_visible {
-                layout.right_panel_width
-            } else {
-                0.0
-            };
-            let max = (window_width - right - CENTER_MIN_WIDTH).min(SIDEBAR_WIDTH.1);
-            layout.sidebar_width = pointer_x.min(max).max(SIDEBAR_WIDTH.0);
-        }
-        PanelEdge::Right => {
-            let left = if layout.sidebar_visible {
-                layout.sidebar_width
-            } else {
-                0.0
-            };
-            let max = (window_width - left - CENTER_MIN_WIDTH).min(RIGHT_PANEL_WIDTH.1);
-            layout.right_panel_width = (window_width - pointer_x).min(max).max(RIGHT_PANEL_WIDTH.0);
-        }
-    }
+/// center column usable. `sides` tells which window edge each panel is docked to.
+pub fn resize_layout(
+    layout: &mut PanelLayout,
+    sides: &PanelSettings,
+    edge: PanelEdge,
+    pointer_x: f32,
+    window_width: f32,
+) {
+    let other = edge.other();
+    let other_width = if other.visible(layout) {
+        other.width(layout)
+    } else {
+        0.0
+    };
+    let offset = edge.outer_offset(layout, sides);
+    let width = match edge.side(sides) {
+        PanelSide::Left => pointer_x - offset,
+        PanelSide::Right => window_width - pointer_x - offset,
+    };
+    let (min, max) = edge.limits();
+    let max = (window_width - other_width - CENTER_MIN_WIDTH).min(max);
+    *edge.width_mut(layout) = width.min(max).max(min);
 }
 
 impl Focusable for ProjectWindow {
@@ -1063,6 +1156,19 @@ impl Focusable for ProjectWindow {
 
 impl Render for ProjectWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sides = AppSettings::panels(cx);
+        // Panels in order from the window edge inward: the sessions sidebar is outermost
+        // when both share an edge.
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for edge in [PanelEdge::Sidebar, PanelEdge::Right] {
+            if edge.visible(&self.layout) {
+                match edge.side(&sides) {
+                    PanelSide::Left => left.push(edge),
+                    PanelSide::Right => right.push(edge),
+                }
+            }
+        }
+        right.reverse();
         let theme = cx.theme();
         let colors = theme.colors.clone();
         let font_size = theme.metrics.font_size;
@@ -1144,20 +1250,19 @@ impl Render for ProjectWindow {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .when(self.layout.sidebar_visible, |row| {
-                        row.child(self.render_sidebar(cx))
-                    })
+                    .children(left.iter().map(|edge| self.render_panel(*edge, &sides, cx)))
                     .child(self.render_center(cx))
-                    .when(self.layout.right_panel_visible, |row| {
-                        row.child(self.render_right_panel(cx))
-                    })
+                    .children(
+                        right
+                            .iter()
+                            .map(|edge| self.render_panel(*edge, &sides, cx)),
+                    )
                     // Last, so they sit above both neighbors of each border.
-                    .when(self.layout.sidebar_visible, |row| {
-                        row.child(self.resize_handle(PanelEdge::Sidebar))
-                    })
-                    .when(self.layout.right_panel_visible, |row| {
-                        row.child(self.resize_handle(PanelEdge::Right))
-                    }),
+                    .children(
+                        left.iter()
+                            .chain(&right)
+                            .map(|edge| self.resize_handle(*edge, &sides)),
+                    ),
             )
             .child(self.render_status_bar(cx))
             .children(self.render_overlays(cx))
@@ -1188,27 +1293,67 @@ mod tests {
 
     #[test]
     fn panel_resizing_is_clamped() {
+        let sides = PanelSettings::default();
         let mut layout = PanelLayout {
             right_panel_visible: true,
             ..PanelLayout::default()
         };
-        resize_layout(&mut layout, PanelEdge::Sidebar, 300.0, 1400.0);
+        resize_layout(&mut layout, &sides, PanelEdge::Sidebar, 300.0, 1400.0);
         assert_eq!(layout.sidebar_width, 300.0);
-        resize_layout(&mut layout, PanelEdge::Sidebar, 20.0, 1400.0);
+        resize_layout(&mut layout, &sides, PanelEdge::Sidebar, 20.0, 1400.0);
         assert_eq!(layout.sidebar_width, SIDEBAR_WIDTH.0);
-        resize_layout(&mut layout, PanelEdge::Sidebar, 2000.0, 1400.0);
+        resize_layout(&mut layout, &sides, PanelEdge::Sidebar, 2000.0, 1400.0);
         assert_eq!(layout.sidebar_width, SIDEBAR_WIDTH.1);
         // The right panel is measured from the right edge.
-        resize_layout(&mut layout, PanelEdge::Right, 1000.0, 1400.0);
+        resize_layout(&mut layout, &sides, PanelEdge::Right, 1000.0, 1400.0);
         assert_eq!(layout.right_panel_width, 400.0);
         // The center keeps its minimum width in a narrow window.
-        resize_layout(&mut layout, PanelEdge::Right, 100.0, 1100.0);
+        resize_layout(&mut layout, &sides, PanelEdge::Right, 100.0, 1100.0);
         assert_eq!(
             layout.right_panel_width,
             1100.0 - SIDEBAR_WIDTH.1 - CENTER_MIN_WIDTH
         );
         // In a window too narrow for both, panels keep their minimum width.
-        resize_layout(&mut layout, PanelEdge::Right, 100.0, 900.0);
+        resize_layout(&mut layout, &sides, PanelEdge::Right, 100.0, 900.0);
         assert_eq!(layout.right_panel_width, RIGHT_PANEL_WIDTH.0);
+    }
+
+    #[test]
+    fn panels_resize_from_the_edge_they_are_docked_to() {
+        let mut layout = PanelLayout {
+            right_panel_visible: true,
+            ..PanelLayout::default()
+        };
+        // Swapped: the sessions sidebar on the right, the changes panel on the left.
+        let swapped = PanelSettings {
+            sessions: Some(PanelSide::Right),
+            changes: Some(PanelSide::Left),
+        };
+        resize_layout(&mut layout, &swapped, PanelEdge::Sidebar, 1100.0, 1400.0);
+        assert_eq!(layout.sidebar_width, 300.0);
+        resize_layout(&mut layout, &swapped, PanelEdge::Right, 350.0, 1400.0);
+        assert_eq!(layout.right_panel_width, 350.0);
+
+        // Both on the left: the changes panel sits inside the sessions sidebar.
+        let left = PanelSettings {
+            sessions: Some(PanelSide::Left),
+            changes: Some(PanelSide::Left),
+        };
+        layout.sidebar_width = 240.0;
+        resize_layout(&mut layout, &left, PanelEdge::Right, 640.0, 1400.0);
+        assert_eq!(layout.right_panel_width, 400.0);
+        // Hiding the sessions sidebar moves the changes panel to the edge.
+        layout.sidebar_visible = false;
+        resize_layout(&mut layout, &left, PanelEdge::Right, 300.0, 1400.0);
+        assert_eq!(layout.right_panel_width, 300.0);
+
+        // Both on the right: the sessions sidebar is outermost.
+        let right = PanelSettings {
+            sessions: Some(PanelSide::Right),
+            changes: Some(PanelSide::Right),
+        };
+        layout.sidebar_visible = true;
+        resize_layout(&mut layout, &right, PanelEdge::Right, 800.0, 1400.0);
+        assert_eq!(layout.right_panel_width, 1400.0 - 240.0 - 800.0);
     }
 }

@@ -53,6 +53,51 @@ pub enum ThemeChoice {
     Light,
 }
 
+/// The window edge a side panel is docked to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PanelSide {
+    Left,
+    Right,
+}
+
+impl PanelSide {
+    pub const ALL: [Self; 2] = [Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+}
+
+/// Where the side panels of a project window are docked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PanelSettings {
+    /// The sessions sidebar (default left).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<PanelSide>,
+    /// The changes / Git panel (default right).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<PanelSide>,
+}
+
+impl PanelSettings {
+    pub fn sessions(&self) -> PanelSide {
+        self.sessions.unwrap_or(PanelSide::Left)
+    }
+
+    pub fn changes(&self) -> PanelSide {
+        self.changes.unwrap_or(PanelSide::Right)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// How a kind of transcript block (thinking, tool card) is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +220,9 @@ pub struct Settings {
     /// Which transcript blocks start expanded.
     #[serde(skip_serializing_if = "TranscriptSettings::is_default")]
     pub transcript: TranscriptSettings,
+    /// Which window edge each side panel is docked to.
+    #[serde(skip_serializing_if = "PanelSettings::is_default")]
+    pub panels: PanelSettings,
     pub permissions: PermissionSettings,
     /// Optional read-only delegation and model assignments.
     #[serde(skip_serializing_if = "Option::is_none")]

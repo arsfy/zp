@@ -1480,3 +1480,62 @@ fn commit_message_model_is_chosen_on_the_general_page(cx: &mut TestAppContext) {
     assert_eq!(saved(&data).commit_model, None);
     assert!(cx.update(|cx| AppModels::commit_model(cx)).is_err());
 }
+
+#[gpui::test]
+fn panel_sides_are_saved_and_dock_the_panels(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point, px};
+    use zp_core::settings::{PanelSettings, PanelSide};
+
+    let faux = FauxProvider::default();
+    let data = setup_models(cx, &[&faux], false);
+    let window = settings_window(Page::Appearance, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.set_panel_side(true, PanelSide::Right, cx);
+            view.set_panel_side(false, PanelSide::Left, cx);
+        })
+        .unwrap();
+    let swapped = PanelSettings {
+        sessions: Some(PanelSide::Right),
+        changes: Some(PanelSide::Left),
+    };
+    assert_eq!(saved(&data).panels, swapped);
+    assert_eq!(cx.update(|cx| AppSettings::panels(cx)), swapped);
+
+    let (_dir, project) = project_dir();
+    let project_window = open(cx, &project);
+    cx.dispatch_action(project_window.into(), crate::actions::ToggleRightPanel);
+    cx.run_until_parked();
+    let (sidebar, right, width) = project_window
+        .update(cx, |view, window, _| {
+            let layout = view.layout();
+            (
+                layout.sidebar_width,
+                layout.right_panel_width,
+                window.viewport_size().width.as_f32(),
+            )
+        })
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(project_window.into(), cx);
+    let none = Modifiers::none();
+    let drag = |from: f32, to: f32, cx: &mut VisualTestContext| {
+        let y = 300.0;
+        cx.simulate_mouse_down(point(px(from), px(y)), MouseButton::Left, none);
+        for step in 1..=4 {
+            let x = from + (to - from) * step as f32 / 4.0;
+            cx.simulate_mouse_move(point(px(x), px(y)), MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(point(px(to), px(y)), MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+
+    // The session list's border is now its first column, near the right edge.
+    drag(width - sidebar + 0.5, width - 300.0, &mut cx);
+    // The changes panel's border is its last column, near the left edge.
+    drag(right - 0.5, 360.0, &mut cx);
+    let layout = project_window
+        .update(&mut cx, |view, _, _| view.layout().clone())
+        .unwrap();
+    assert_eq!(layout.sidebar_width, 300.0);
+    assert_eq!(layout.right_panel_width, 360.0);
+}
