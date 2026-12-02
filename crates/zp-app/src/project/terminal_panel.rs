@@ -331,7 +331,7 @@ impl ProjectWindow {
             .hover_style(move |s| s.bg(colors.surface_hover))
             .tooltip(crate::ui::tooltip("Toggle Terminal (ctrl-`)"))
             .child(svg().data(ICON_TERMINAL).size(px(13.)).text_color(if open {
-                colors.accent
+                colors.status_bar_active_icon
             } else {
                 colors.text_muted
             }))

@@ -840,7 +840,7 @@ impl ProjectWindow {
         let open = self.layout.sidebar_visible;
         let on_right = AppSettings::panels(cx).sessions() == PanelSide::Right;
         let icon = if open {
-            colors.accent
+            colors.status_bar_active_icon
         } else {
             colors.text_muted
         };
@@ -960,12 +960,12 @@ impl ProjectWindow {
         }
         div()
             .id("status-bar")
-            .h(px(28.))
+            .h(px(30.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
-            .pl_1()
+            .pl_1p5()
             .pr_3()
             .py_0p5()
             .text_size(px(12.))
@@ -1007,7 +1007,7 @@ impl ProjectWindow {
                                             .data(include_bytes!("../../../../assets/icons/git-branch.svg"))
                                             .size(px(13.))
                                             .text_color(if self.layout.right_panel_visible {
-                                                colors.accent
+                                                colors.status_bar_active_icon
                                             } else {
                                                 colors.text_muted
                                             }),
