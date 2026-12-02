@@ -290,6 +290,33 @@ impl ProjectWindow {
             return;
         };
         let pane = tab.pane;
+        if let Some(open) = &self.diff
+            && open.pane == pane
+            && open.view.read(cx).has_unsaved_changes(cx)
+        {
+            let existing = open.view.clone();
+            let weak = cx.entity().downgrade();
+            existing.update(cx, |diff, cx| {
+                diff.confirm_unsaved(
+                    window,
+                    cx,
+                    Box::new(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.diff.as_ref().is_some_and(|d| d.pane == pane) {
+                                this.diff = None;
+                            }
+                            if index < this.tabs.len() {
+                                let conversation = this.select_tab(index, cx);
+                                let focus = conversation.read(cx).composer_focus(cx);
+                                focus.focus(window, cx);
+                                cx.notify();
+                            }
+                        });
+                    }),
+                );
+            });
+            return;
+        }
         if self.diff.as_ref().is_some_and(|diff| diff.pane == pane) {
             self.diff = None;
         }

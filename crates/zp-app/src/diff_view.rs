@@ -7,15 +7,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, ColorExt as _, Context, DispatchPhase, ElementId, EventEmitter,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement, ListHorizontalSizingBehavior,
-    MouseButton, Pixels, Render, Rgba, SharedString, StyledText, UniformListScrollHandle, Window,
-    div, prelude::*, px, uniform_list,
+    AnyElement, App, AppContext as _, ClipboardItem, ColorExt as _, Context, DispatchPhase,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    IntoElement, ListHorizontalSizingBehavior, MouseButton, Pixels, PromptLevel, Render, Rgba,
+    SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
+    uniform_list,
 };
 use zp_core::changes::RevertStatus;
 use zp_core::diff::{DEFAULT_CONTEXT, DiffLine, FileDiff, LineKind, SideLine, SplitRow};
 
-use crate::actions::{CloseDiff, NextDiffFile, PreviousDiffFile, ToggleDiffLayout};
+use crate::actions::{CloseDiff, NextDiffFile, PreviousDiffFile, SaveFile, ToggleDiffLayout};
+use crate::editor::{Editor, EditorEvent, EditorPresentation};
 use crate::markdown::highlight::{Highlights, MAX_HIGHLIGHTED_BYTES, highlight};
 use crate::selectable_text::{SelectableText, TextId, TextSelection};
 use crate::theme::ActiveTheme;
@@ -49,6 +51,11 @@ pub struct DiffItem {
     /// A version was too large to read, so `before` and `after` were not loaded and the
     /// diff is only shown as too large.
     pub too_large: bool,
+    /// Whether `after` can be edited and saved back to `path` in the working tree.
+    pub editable: bool,
+    /// Working tree contents when opened, used to warn before overwriting external or
+    /// unstaged divergence on save.
+    pub disk_snapshot: Option<Arc<str>>,
     pub status: RevertStatus,
     /// Offered as "Revert" when set.
     pub revert: Option<RevertFn>,
@@ -497,24 +504,46 @@ fn digit_width(font: &SharedString, window: &Window) -> Pixels {
 /// Events of a [`DiffView`].
 pub enum DiffViewEvent {
     Close,
+    /// The active file was saved to the working tree.
+    Saved,
 }
 
+type DiffContinuation = Box<dyn FnOnce(&mut DiffView, &mut Window, &mut Context<DiffView>)>;
+
 /// A full-size diff of one file, with navigation between the files it was opened with.
+///
+/// Working-tree-backed files open inside an interactive [`Editor`] (inline unified diff or
+/// side-by-side split diff); historical commits, deleted files, and reverted snapshots
+/// render read-only.
 pub struct DiffView {
     items: Vec<DiffItem>,
     index: usize,
     layout: DiffLayout,
+    editor: Entity<Editor>,
+    using_editor: bool,
+    editor_stats: (usize, usize),
+    editor_rows: usize,
+    notice: Option<(String, bool)>,
+    prompt_open: bool,
     diff: Rc<FileDiff>,
     unified: Rc<Vec<UnifiedRow>>,
     split: Rc<Vec<SplitRow>>,
     sources: [Option<DiffSource>; 2],
     scroll: UniformListScrollHandle,
-    /// Selected text across the lines, for copying.
+    /// Selected text across the lines, for copying in read-only mode.
     selection: TextSelection,
     focus_handle: FocusHandle,
+    _editor_sub: Subscription,
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
+
+fn presentation_for(layout: DiffLayout) -> EditorPresentation {
+    match layout {
+        DiffLayout::Unified => EditorPresentation::UnifiedDiff,
+        DiffLayout::Split => EditorPresentation::SplitDiff,
+    }
+}
 
 impl DiffView {
     pub fn new(
@@ -524,10 +553,31 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let editor =
+            cx.new(|cx| Editor::new_diff(None, None, "", presentation_for(layout), false, cx));
+        let sub = cx.subscribe(&editor, |this, editor, event, cx| match event {
+            EditorEvent::Changed => {
+                let ed = editor.read(cx);
+                this.editor_stats = ed.diff_stats();
+                this.editor_rows = ed.display_row_count();
+                this.notice = None;
+                cx.notify();
+            }
+            EditorEvent::SaveRequested => {
+                // Handled by `SaveFile` action on `DiffView` where a `Window` is available.
+                cx.notify();
+            }
+        });
         let mut this = Self {
             items,
             index: 0,
             layout,
+            editor,
+            using_editor: false,
+            editor_stats: (0, 0),
+            editor_rows: 0,
+            notice: None,
+            prompt_open: false,
             diff: Rc::default(),
             unified: Rc::default(),
             split: Rc::default(),
@@ -535,33 +585,65 @@ impl DiffView {
             scroll: UniformListScrollHandle::new(),
             selection: TextSelection::new(focus_handle.clone()),
             focus_handle,
+            _editor_sub: sub,
         };
-        this.show(index);
+        this.show(index, None, cx);
         this
     }
 
-    fn show(&mut self, index: usize) {
+    fn show(&mut self, index: usize, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.index = index.min(self.items.len().saturating_sub(1));
+        self.notice = None;
         let diff = self
             .items
             .get(self.index)
             .map(DiffItem::diff)
             .unwrap_or_default();
-        self.unified = Rc::new(unified_rows(&diff));
-        self.split = Rc::new(diff.split_rows());
-        self.sources = match self.items.get(self.index) {
-            Some(item) if !diff.too_large && !diff.is_empty() => [
-                item.before.as_ref().and_then(DiffSource::new),
-                item.after.as_ref().and_then(DiffSource::new),
-            ],
-            _ => [None, None],
-        };
+
+        let can_edit = self
+            .items
+            .get(self.index)
+            .is_some_and(|item| item.editable && !diff.too_large && item.after.is_some());
+
+        self.using_editor = can_edit;
+        if can_edit && let Some(item) = self.items.get(self.index).cloned() {
+            let presentation = presentation_for(self.layout);
+            let after = item.after.as_deref().unwrap_or_default();
+            self.editor.update(cx, |ed, cx| {
+                ed.load_document(
+                    Some(item.path.clone()),
+                    item.before.clone(),
+                    after,
+                    presentation,
+                    false,
+                    cx,
+                );
+                self.editor_stats = ed.diff_stats();
+                self.editor_rows = ed.display_row_count();
+            });
+            self.unified = Rc::default();
+            self.split = Rc::default();
+            self.sources = [None, None];
+        } else {
+            self.unified = Rc::new(unified_rows(&diff));
+            self.split = Rc::new(diff.split_rows());
+            self.sources = match self.items.get(self.index) {
+                Some(item) if !diff.too_large && !diff.is_empty() => [
+                    item.before.as_ref().and_then(DiffSource::new),
+                    item.after.as_ref().and_then(DiffSource::new),
+                ],
+                _ => [None, None],
+            };
+            self.scroll = UniformListScrollHandle::new();
+            self.reset_selection();
+        }
         self.diff = Rc::new(diff);
-        self.scroll = UniformListScrollHandle::new();
-        self.reset_selection();
+        if let Some(window) = window {
+            self.focus_handle(cx).focus(window, cx);
+        }
     }
 
-    /// Makes every line of the current layout selectable (also lines not drawn yet).
+    /// Makes every line of the current layout selectable in read-only mode.
     fn reset_selection(&self) {
         match self.layout {
             DiffLayout::Unified => self.selection.set_fragments(
@@ -596,16 +678,27 @@ impl DiffView {
         }
     }
 
-    /// The text selection (tests).
+    /// Screen point for `offset` in a drawn line matching `text` (tests).
     #[cfg(test)]
-    pub fn selection(&self) -> TextSelection {
-        self.selection.clone()
+    pub fn point_for_text(
+        &self,
+        text: &str,
+        offset: usize,
+        cx: &App,
+    ) -> Option<gpui::Point<Pixels>> {
+        if self.using_editor {
+            self.editor.read(cx).point_for_text(text, offset)
+        } else {
+            self.selection.point_for_text(text, offset)
+        }
     }
 
-    /// The horizontal scroll offset, the list's width and the width of its content
-    /// (tests).
+    /// The horizontal scroll offset, the viewport width and the content width (tests).
     #[cfg(test)]
-    pub fn horizontal_scroll(&self) -> (Pixels, Pixels, Pixels) {
+    pub fn horizontal_scroll(&self, cx: &App) -> (Pixels, Pixels, Pixels) {
+        if self.using_editor {
+            return self.editor.read(cx).horizontal_scroll();
+        }
         let state = self.scroll.0.borrow();
         let size = state.last_item_size.expect("laid out");
         (
@@ -613,6 +706,23 @@ impl DiffView {
             size.item.width,
             size.contents.width,
         )
+    }
+
+    /// Active code editor when the current diff is editable (tests).
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<Entity<Editor>> {
+        self.using_editor.then(|| self.editor.clone())
+    }
+
+    /// Whether the current item is editable (tests).
+    #[cfg(test)]
+    pub fn is_editable(&self) -> bool {
+        self.using_editor
+    }
+
+    /// Whether the open file has unsaved edits in the editor.
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        self.using_editor && self.editor.read(cx).is_dirty()
     }
 
     /// The row the list measures for its width: the widest one.
@@ -658,6 +768,9 @@ impl DiffView {
 
     /// Rows in the current layout.
     pub fn row_count(&self) -> usize {
+        if self.using_editor {
+            return self.editor_rows;
+        }
         match self.layout {
             DiffLayout::Unified => self.unified.len(),
             DiffLayout::Split => self.split.len(),
@@ -666,18 +779,216 @@ impl DiffView {
 
     pub fn set_layout(&mut self, layout: DiffLayout, cx: &mut Context<Self>) {
         self.layout = layout;
-        self.reset_selection();
+        if self.using_editor {
+            let pres = presentation_for(layout);
+            self.editor.update(cx, |ed, cx| {
+                ed.set_presentation(pres, cx);
+                self.editor_rows = ed.display_row_count();
+            });
+        } else {
+            self.reset_selection();
+        }
         cx.notify();
     }
 
+    /// Immediate file step without prompting (tests).
+    #[cfg(test)]
     pub fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.items.is_empty() {
             return;
         }
         let count = self.items.len() as isize;
         let index = (self.index as isize + delta).rem_euclid(count) as usize;
-        self.show(index);
+        self.show(index, None, cx);
         cx.notify();
+    }
+
+    fn request_step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.items.is_empty() {
+            return;
+        }
+        let count = self.items.len() as isize;
+        let index = (self.index as isize + delta).rem_euclid(count) as usize;
+        self.request_select_index(index, window, cx);
+    }
+
+    fn request_select_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index == self.index {
+            return;
+        }
+        self.confirm_unsaved(
+            window,
+            cx,
+            Box::new(move |this, window, cx| {
+                this.show(index, Some(window), cx);
+                cx.notify();
+            }),
+        );
+    }
+
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_unsaved(
+            window,
+            cx,
+            Box::new(|_, _, cx| cx.emit(DiffViewEvent::Close)),
+        );
+    }
+
+    /// Prompts to Save / Discard / Cancel if the active buffer has unsaved edits;
+    /// otherwise runs `then` right away.
+    pub(crate) fn confirm_unsaved(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: DiffContinuation,
+    ) {
+        if !self.has_unsaved_changes(cx) {
+            then(self, window, cx);
+            return;
+        }
+        if self.prompt_open {
+            return;
+        }
+        self.prompt_open = true;
+        let name = self
+            .item()
+            .map(|i| i.display.as_str())
+            .unwrap_or("this file");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Save changes to {name}?"),
+            Some("Your edits will be lost if you don't save them."),
+            &["Save", "Discard", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.prompt_open = false;
+                match choice {
+                    Ok(0) => this.save_and_then(window, cx, then),
+                    Ok(1) => {
+                        this.discard_unsaved(cx);
+                        then(this, window, cx);
+                    }
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn discard_unsaved(&mut self, cx: &mut Context<Self>) {
+        if !self.using_editor {
+            return;
+        }
+        if let Some(item) = self.items.get(self.index).cloned() {
+            let pres = presentation_for(self.layout);
+            let after = item.after.as_deref().unwrap_or_default();
+            self.editor.update(cx, |ed, cx| {
+                ed.load_document(
+                    Some(item.path.clone()),
+                    item.before.clone(),
+                    after,
+                    pres,
+                    false,
+                    cx,
+                );
+                self.editor_stats = ed.diff_stats();
+                self.editor_rows = ed.display_row_count();
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_and_then(window, cx, Box::new(|_, _, _| {}));
+    }
+
+    fn save_and_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: DiffContinuation,
+    ) {
+        if !self.using_editor {
+            return;
+        }
+        if !self.editor.read(cx).is_dirty() {
+            then(self, window, cx);
+            return;
+        }
+        let Some(item) = self.items.get(self.index) else {
+            return;
+        };
+        let path = item.path.clone();
+        let started_after = item.after.clone();
+        let current_disk = zp_core::git::file_in_worktree(&path).into_text();
+        let disk_diverged =
+            current_disk.is_some() && current_disk.as_deref() != started_after.as_deref();
+
+        if !disk_diverged {
+            if self.write_current_buffer(&path, cx) {
+                then(self, window, cx);
+            }
+            return;
+        }
+
+        if self.prompt_open {
+            return;
+        }
+        self.prompt_open = true;
+        let display = item.display.clone();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("{display} has other changes on disk"),
+            Some(
+                "The working tree file differs from the version this diff started from. \
+                 Overwrite it with your edits?",
+            ),
+            &["Overwrite", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.prompt_open = false;
+                if choice == Ok(0) && this.write_current_buffer(&path, cx) {
+                    then(this, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn write_current_buffer(&mut self, path: &PathBuf, cx: &mut Context<Self>) -> bool {
+        let content = self.editor.read(cx).text_for_saving();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            self.notice = Some((format!("Could not save: {error}"), true));
+            cx.notify();
+            return false;
+        }
+        if let Err(error) = std::fs::write(path, &content) {
+            self.notice = Some((format!("Could not save: {error}"), true));
+            cx.notify();
+            return false;
+        }
+        let arc: Arc<str> = Arc::from(content);
+        if let Some(item) = self.items.get_mut(self.index) {
+            item.after = Some(arc.clone());
+            item.disk_snapshot = Some(arc);
+            if item.caption == "Staged (index vs HEAD)" {
+                item.caption = "Working tree vs HEAD".to_owned();
+            }
+            self.diff = Rc::new(item.diff());
+        }
+        self.editor.update(cx, |ed, cx| ed.mark_saved(cx));
+        self.notice = None;
+        cx.emit(DiffViewEvent::Saved);
+        cx.notify();
+        true
     }
 
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -688,6 +999,7 @@ impl DiffView {
 
     fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
+        let active_dirty = self.has_unsaved_changes(cx);
         div()
             .id("diff-files")
             .flex_shrink_0()
@@ -702,6 +1014,7 @@ impl DiffView {
                     .flex_wrap()
                     .children(self.items.iter().enumerate().map(|(index, item)| {
                         let selected = index == self.index;
+                        let dirty = selected && active_dirty;
                         div()
                             .id(("diff-file", index))
                             .debug_selector(move || format!("diff-file-{index}"))
@@ -726,7 +1039,28 @@ impl DiffView {
                             .cursor_pointer()
                             .hover_style(|tab| tab.bg(colors.surface_hover).text_color(colors.text))
                             .tooltip(crate::ui::tooltip(item.display.clone()))
-                            .child(div().truncate().child(item.display.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(item.display.clone()),
+                                    )
+                                    .when(dirty, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(10.))
+                                                .text_color(colors.accent)
+                                                .child("●"),
+                                        )
+                                    }),
+                            )
                             .when_some(item.status.label(), |tab, label| {
                                 tab.child(
                                     div()
@@ -735,9 +1069,8 @@ impl DiffView {
                                         .child(label),
                                 )
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.show(index);
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.request_select_index(index, window, cx);
                             }))
                     })),
             )
@@ -746,6 +1079,7 @@ impl DiffView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let item = self.item();
+        let is_dirty = self.has_unsaved_changes(cx);
         let button = |id: &'static str, label: String, active: bool| {
             div()
                 .id(id)
@@ -765,9 +1099,18 @@ impl DiffView {
         };
         let stats = if self.diff.too_large {
             "too large to compare".to_owned()
+        } else if self.using_editor {
+            format!("+{} −{}", self.editor_stats.0, self.editor_stats.1)
         } else {
             format!("+{} −{}", self.diff.added, self.diff.removed)
         };
+        let cursor_pos = self.using_editor.then(|| {
+            let (ln, col) = self.editor.read(cx).cursor_line_col();
+            format!("Ln {ln}, Col {col}")
+        });
+        let show_read_only =
+            !self.using_editor && !self.diff.too_large && item.is_some_and(|i| i.revert.is_none());
+
         div()
             .flex()
             .items_center()
@@ -779,7 +1122,7 @@ impl DiffView {
             .bg(colors.surface)
             .child(
                 button("diff-back", "← Back".into(), false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DiffViewEvent::Close))),
+                    .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
             )
             .child(
                 div()
@@ -795,6 +1138,16 @@ impl DiffView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(item.map(|i| i.display.clone()).unwrap_or_default()),
                     )
+                    .when(is_dirty, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "diff-dirty".into())
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(colors.accent)
+                                .child("●"),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -805,6 +1158,45 @@ impl DiffView {
                             .child(item.map(|i| i.caption.clone()).unwrap_or_default()),
                     ),
             )
+            .when_some(self.notice.as_ref(), |header, (msg, is_err)| {
+                let color = if *is_err {
+                    colors.error
+                } else {
+                    colors.text_muted
+                };
+                header.child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(260.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(color)
+                        .child(msg.clone()),
+                )
+            })
+            .when(show_read_only, |header| {
+                header.child(
+                    div()
+                        .debug_selector(|| "diff-read-only".into())
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(4.))
+                        .bg(colors.background)
+                        .text_size(px(11.))
+                        .text_color(colors.text_muted)
+                        .child("Read-only"),
+                )
+            })
+            .when_some(cursor_pos, |header, pos| {
+                header.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(colors.text_muted)
+                        .child(pos),
+                )
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -834,12 +1226,14 @@ impl DiffView {
                         .child(format!("{}/{}", self.index + 1, self.items.len())),
                 )
                 .child(
-                    button("diff-prev", "‹".into(), false)
-                        .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
+                    button("diff-prev", "‹".into(), false).on_click(
+                        cx.listener(|this, _, window, cx| this.request_step(-1, window, cx)),
+                    ),
                 )
                 .child(
-                    button("diff-next", "›".into(), false)
-                        .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
+                    button("diff-next", "›".into(), false).on_click(
+                        cx.listener(|this, _, window, cx| this.request_step(1, window, cx)),
+                    ),
                 )
             })
             .child(
@@ -870,6 +1264,35 @@ impl DiffView {
                         ),
                     ),
             )
+            .when(self.using_editor, |this| {
+                this.child(
+                    div()
+                        .id("diff-save")
+                        .debug_selector(|| "diff-save".into())
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(4.))
+                        .text_size(px(12.))
+                        .when(is_dirty, |btn| {
+                            btn.cursor_pointer()
+                                .bg(colors.accent)
+                                .text_color(gpui::white())
+                                .hover_style(|s| s.opacity(0.9))
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                        })
+                        .when(!is_dirty, |btn| {
+                            btn.text_color(colors.text_muted.opacity(0.55))
+                        })
+                        .tooltip(crate::ui::tooltip(if cfg!(target_os = "macos") {
+                            "Save (⌘S)"
+                        } else {
+                            "Save (Ctrl+S)"
+                        }))
+                        .child("Save"),
+                )
+            })
             .when(item.is_some_and(|i| i.revert.is_some()), |this| {
                 this.child(
                     button("diff-revert", "Revert".into(), false)
@@ -882,14 +1305,20 @@ impl DiffView {
 }
 
 impl Focusable for DiffView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.using_editor {
+            self.editor.read(cx).focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
+        }
     }
 }
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.selection.begin_frame();
+        if !self.using_editor {
+            self.selection.begin_frame();
+        }
         let colors = cx.theme().colors.clone();
         let diff_colors = DiffColors::of(cx);
         let body: AnyElement = if self.diff.too_large {
@@ -898,6 +1327,8 @@ impl Render for DiffView {
                 .text_color(colors.text_muted)
                 .child("The file is too large to compare.")
                 .into_any_element()
+        } else if self.using_editor {
+            self.editor.clone().into_any_element()
         } else if self.diff.is_empty() {
             div()
                 .p_4()
@@ -948,12 +1379,35 @@ impl Render for DiffView {
             .size_full()
             .into_any_element()
         };
-        div()
+        let key_ctx = if self.using_editor {
+            "DiffView"
+        } else {
+            "DiffView DiffViewReadOnly"
+        };
+        let view = div()
             .id("diff-view")
-            .key_context("DiffView")
+            .key_context(key_ctx)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &CloseDiff, _, cx| cx.emit(DiffViewEvent::Close)))
-            .on_action(cx.listener(
+            .on_action(
+                cx.listener(|this, _: &CloseDiff, window, cx| this.request_close(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.save(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NextDiffFile, window, cx| this.request_step(1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PreviousDiffFile, window, cx| {
+                this.request_step(-1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDiffLayout, _, cx| {
+                let next = match this.layout {
+                    DiffLayout::Unified => DiffLayout::Split,
+                    DiffLayout::Split => DiffLayout::Unified,
+                };
+                this.set_layout(next, cx)
+            }));
+
+        let view = if !self.using_editor {
+            view.on_action(cx.listener(
                 |this, _: &gpui_elements::editable_text::actions::Copy, _, cx| {
                     if let Some(text) = this.selection.selected_text() {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -982,16 +1436,11 @@ impl Render for DiffView {
                     }
                 }
             })
-            .on_action(cx.listener(|this, _: &NextDiffFile, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousDiffFile, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &ToggleDiffLayout, _, cx| {
-                let next = match this.layout {
-                    DiffLayout::Unified => DiffLayout::Split,
-                    DiffLayout::Split => DiffLayout::Unified,
-                };
-                this.set_layout(next, cx)
-            }))
-            .size_full()
+        } else {
+            view
+        };
+
+        view.size_full()
             .flex()
             .flex_col()
             .bg(colors.background)

@@ -760,15 +760,15 @@ fn diff_view_from_the_panel_and_tool_cards(cx: &mut TestAppContext) {
             diff.row_count(),
         )
     });
-    assert_eq!((display.as_str(), added, unified_rows), ("c.txt", 1, 2));
+    assert_eq!((display.as_str(), added, unified_rows), ("c.txt", 1, 1));
 
     // Navigation over the session's files, and both layouts.
     diff.update(cx, |diff, cx| diff.step(1, cx));
     let display = diff.read_with(cx, |diff, _| diff.item().unwrap().display.clone());
     assert_eq!(display, "b.txt");
     diff.update(cx, |diff, cx| diff.set_layout(DiffLayout::Split, cx));
-    // Header, then the replaced line side by side.
-    assert_eq!(diff.read_with(cx, |diff, _| diff.row_count()), 2);
+    // Full-file side-by-side row: replaced line side by side.
+    assert_eq!(diff.read_with(cx, |diff, _| diff.row_count()), 1);
 
     // Escape closes it; the layout is remembered for the next diff.
     cx.dispatch_action(window.into(), CloseDiff);
@@ -1058,11 +1058,12 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
     cx.run_until_parked();
 
     // The long line makes the content wider than the list, which scrolls sideways.
-    let (offset, width, content) = diff.read_with(cx, |diff, _| diff.horizontal_scroll());
+    let (offset, width, content) = diff.read_with(cx, |diff, cx| diff.horizontal_scroll(cx));
     assert_eq!(offset, px(0.));
     assert!(content > width + px(1000.), "{content:?} vs {width:?}");
-    let selection = diff.read_with(cx, |diff, _| diff.selection());
-    let start = selection.point_for_text(comment, 7).expect("comment drawn");
+    let start = diff
+        .read_with(cx, |diff, cx| diff.point_for_text(comment, 7, cx))
+        .expect("comment drawn");
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_event(ScrollWheelEvent {
         position: start,
@@ -1071,7 +1072,7 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
         touch_phase: TouchPhase::Moved,
     });
     visual.run_until_parked();
-    let (offset, ..) = diff.read_with(&visual, |diff, _| diff.horizontal_scroll());
+    let (offset, ..) = diff.read_with(&visual, |diff, cx| diff.horizontal_scroll(cx));
     assert_eq!(offset, px(-300.));
     visual.simulate_event(ScrollWheelEvent {
         position: start,
@@ -1082,8 +1083,12 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
     visual.run_until_parked();
 
     // Drag across the wide characters, copy.
-    let start = selection.point_for_text(comment, 7).unwrap();
-    let end = selection.point_for_text(comment, 19).unwrap();
+    let start = diff
+        .read_with(&visual, |diff, cx| diff.point_for_text(comment, 7, cx))
+        .unwrap();
+    let end = diff
+        .read_with(&visual, |diff, cx| diff.point_for_text(comment, 19, cx))
+        .unwrap();
     visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
@@ -1093,8 +1098,12 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
     };
     assert_eq!(copied(&mut visual), "中文注释");
 
-    // Across lines, then everything: lines joined by newlines, without the hunk header.
-    let first = selection.point_for_text("fn main() {", 3).unwrap();
+    // Across lines, then everything in the editable buffer.
+    let first = diff
+        .read_with(&visual, |diff, cx| {
+            diff.point_for_text("fn main() {", 3, cx)
+        })
+        .unwrap();
     visual.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
@@ -1106,7 +1115,7 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
     visual.simulate_keystrokes("secondary-a secondary-c");
     assert_eq!(
         copied(&mut visual),
-        format!("fn main() {{}}\nfn main() {{\n{long}\n{comment}\n}}")
+        format!("fn main() {{\n{long}\n{comment}\n}}")
     );
 
     // Side by side: a selection down one side leaves out the other side's lines.
@@ -1114,8 +1123,14 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
         diff.set_layout(DiffLayout::Split, cx)
     });
     visual.run_until_parked();
-    let top = selection.point_for_text("fn main() {", 0).unwrap();
-    let bottom = selection.point_for_text(comment, 19).unwrap();
+    let top = diff
+        .read_with(&visual, |diff, cx| {
+            diff.point_for_text("fn main() {", 0, cx)
+        })
+        .unwrap();
+    let bottom = diff
+        .read_with(&visual, |diff, cx| diff.point_for_text(comment, 19, cx))
+        .unwrap();
     visual.simulate_mouse_down(top, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(bottom, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::none());

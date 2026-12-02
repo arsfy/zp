@@ -469,6 +469,10 @@ impl ProjectWindow {
     pub fn has_update_interruptions(&self, cx: &App) -> bool {
         self.has_running_work(cx)
             || self
+                .diff
+                .as_ref()
+                .is_some_and(|diff| diff.view.read(cx).has_unsaved_changes(cx))
+            || self
                 .tabs
                 .iter()
                 .any(|tab| !tab.conversation.read(cx).draft(cx).is_empty())
@@ -528,8 +532,37 @@ impl ProjectWindow {
         self.diff.as_ref().map(|diff| diff.view.clone())
     }
 
-    /// Shows `items` in a diff view over the conversation.
+    /// Shows `items` in a diff view over the conversation, asking first if the currently
+    /// open diff has unsaved edits.
     pub(crate) fn open_diff(
+        &mut self,
+        items: Vec<DiffItem>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &self.diff
+            && open.view.read(cx).has_unsaved_changes(cx)
+        {
+            let existing = open.view.clone();
+            let weak = cx.entity().downgrade();
+            existing.update(cx, |diff, cx| {
+                diff.confirm_unsaved(
+                    window,
+                    cx,
+                    Box::new(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.show_diff_now(items, index, window, cx);
+                        });
+                    }),
+                );
+            });
+            return;
+        }
+        self.show_diff_now(items, index, window, cx);
+    }
+
+    fn show_diff_now(
         &mut self,
         items: Vec<DiffItem>,
         index: usize,
@@ -542,6 +575,12 @@ impl ProjectWindow {
             DiffViewEvent::Close => {
                 this.diff_layout = view.read(cx).layout();
                 this.close_diff(window, cx);
+            }
+            DiffViewEvent::Saved => {
+                this.changes.update(cx, |panel, cx| {
+                    panel.refresh(cx);
+                    panel.refresh_git(cx);
+                });
             }
         });
         view.read(cx).focus_handle(cx).focus(window, cx);

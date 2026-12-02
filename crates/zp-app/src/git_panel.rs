@@ -113,6 +113,9 @@ struct DiffData {
     caption: String,
     before: FileText,
     after: FileText,
+    /// Working tree contents when this diff can edit the file on disk; `None` for
+    /// historical commit snapshots.
+    worktree: Option<FileText>,
 }
 
 impl DiffData {
@@ -121,13 +124,18 @@ impl DiffData {
     fn into_item(self) -> DiffItem {
         let too_large = self.before == FileText::TooLarge || self.after == FileText::TooLarge;
         let text = |side: FileText| side.into_text().filter(|_| !too_large).map(Arc::from);
+        let after = text(self.after);
+        let disk_snapshot = self.worktree.and_then(text);
+        let editable = !too_large && after.is_some() && disk_snapshot.is_some();
         DiffItem {
             path: self.path,
             display: self.display,
             caption: self.caption,
             before: text(self.before),
-            after: text(self.after),
+            after,
             too_large,
+            editable,
+            disk_snapshot,
             status: RevertStatus::Active,
             revert: None,
         }
@@ -1016,25 +1024,33 @@ impl GitPanel {
                     .into_iter()
                     .zip(displays)
                     .map(|(file, display)| {
-                        let (caption, before, after) = match side {
-                            Side::Staged => (
-                                "Staged (index vs HEAD)",
-                                zp_core::git::file_at(
-                                    &root,
-                                    "HEAD",
-                                    file.renamed_from.as_deref().unwrap_or(&file.repo_path),
-                                )?,
-                                zp_core::git::file_at(&root, "", &file.repo_path)?,
-                            ),
-                            Side::Unstaged => (
-                                "Unstaged (working tree vs index)",
-                                if file.is_untracked() {
-                                    FileText::Missing
-                                } else {
-                                    zp_core::git::file_at(&root, "", &file.repo_path)?
-                                },
-                                file_in_worktree(&file.path),
-                            ),
+                        let (caption, before, after, worktree) = match side {
+                            Side::Staged => {
+                                let wt = file_in_worktree(&file.path);
+                                (
+                                    "Staged (index vs HEAD)",
+                                    zp_core::git::file_at(
+                                        &root,
+                                        "HEAD",
+                                        file.renamed_from.as_deref().unwrap_or(&file.repo_path),
+                                    )?,
+                                    zp_core::git::file_at(&root, "", &file.repo_path)?,
+                                    Some(wt),
+                                )
+                            }
+                            Side::Unstaged => {
+                                let wt = file_in_worktree(&file.path);
+                                (
+                                    "Unstaged (working tree vs index)",
+                                    if file.is_untracked() {
+                                        FileText::Missing
+                                    } else {
+                                        zp_core::git::file_at(&root, "", &file.repo_path)?
+                                    },
+                                    wt.clone(),
+                                    Some(wt),
+                                )
+                            }
                         };
                         Ok(DiffData {
                             path: file.path,
@@ -1042,6 +1058,7 @@ impl GitPanel {
                             caption: caption.to_owned(),
                             before,
                             after,
+                            worktree,
                         })
                     })
                     .collect()
@@ -1065,13 +1082,15 @@ impl GitPanel {
                     .into_iter()
                     .zip(displays)
                     .map(|(file, display)| {
+                        let wt = file_in_worktree(&file.path);
                         Ok(DiffData {
                             before: zp_core::git::file_at(
                                 &root,
                                 "HEAD",
                                 file.renamed_from.as_deref().unwrap_or(&file.repo_path),
                             )?,
-                            after: file_in_worktree(&file.path),
+                            after: wt.clone(),
+                            worktree: Some(wt),
                             path: file.path,
                             display,
                             caption: "Working tree vs HEAD".to_owned(),
@@ -1109,6 +1128,7 @@ impl GitPanel {
                                 file.renamed_from.as_deref().unwrap_or(&file.repo_path),
                             )?,
                             after: zp_core::git::file_at(&root, &sha, &file.repo_path)?,
+                            worktree: None,
                             path,
                             display,
                             caption: caption.clone(),

@@ -773,3 +773,252 @@ fn a_reply_does_not_overwrite_an_edited_draft_and_waiting_can_be_stopped(cx: &mu
         "My own words"
     );
 }
+
+#[gpui::test]
+fn diff_view_edits_in_unified_and_split_saves_and_guards_unsaved_changes(cx: &mut TestAppContext) {
+    let _data = setup_models(cx, &[&FauxProvider::default()], false);
+    let (_dir, project) = project_dir();
+    git(&project, &["init", "-q"]);
+    for (key, value) in [
+        ("user.name", "Tester"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&project, &["config", key, value]);
+    }
+    std::fs::write(project.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(project.join("b.rs"), "fn b() {}\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    std::fs::write(project.join("a.rs"), "fn a() {\n    let items = 1;\n}\n").unwrap();
+    std::fs::write(project.join("b.rs"), "fn b() {\n    let ok = true;\n}\n").unwrap();
+
+    let window = open(cx, &project);
+    let panel = window
+        .update(cx, |view, _, cx| {
+            view.changes_panel().read(cx).git().clone()
+        })
+        .unwrap();
+    click(window, "status-changes", cx);
+    settle(&panel, cx, |s| s.unstaged().count() == 2);
+
+    // Open unstaged diffs at a.rs: the editor is focused and ready for typing.
+    click(window, "git-unstaged-file-0", cx);
+    wait_until(cx, |cx| {
+        window
+            .update(cx, |view, _, _| view.diff_view())
+            .unwrap()
+            .is_some()
+    });
+    let diff = window
+        .update(cx, |view, _, _| view.diff_view())
+        .unwrap()
+        .unwrap();
+    assert!(diff.read_with(cx, |d, _| d.is_editable()));
+    assert!(diff.read_with(cx, |d, _| d.editor().is_some()));
+
+    // Move to the end of line 2 and type `[` / `]` plus CJK text; `[` and `]` must
+    // insert characters into `a.rs` rather than stepping to `b.rs`.
+    cx.simulate_keystrokes(window.into(), "down end");
+    cx.simulate_input(window.into(), " // [1, 2] 修改");
+    cx.run_until_parked();
+
+    assert_eq!(
+        diff.read_with(cx, |d, _| d.item().unwrap().display.clone()),
+        "a.rs"
+    );
+    assert!(diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+    assert!(
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("diff-dirty")
+            .is_some()
+    );
+
+    // Switching between Unified and Split preserves the unsaved buffer and dirty state.
+    cx.dispatch_action(window.into(), crate::actions::ToggleDiffLayout);
+    cx.run_until_parked();
+    assert_eq!(
+        diff.read_with(cx, |d, _| d.layout()),
+        crate::diff_view::DiffLayout::Split
+    );
+    assert!(diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+
+    // Undo restores clean state; Redo brings the coalesced typed run back.
+    cx.simulate_keystrokes(window.into(), "secondary-z");
+    cx.run_until_parked();
+    assert!(!diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+    cx.simulate_keystrokes(window.into(), "secondary-shift-z");
+    cx.run_until_parked();
+    assert!(diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+
+    // Closing with unsaved edits prompts; Cancel keeps the editor open.
+    cx.dispatch_action(window.into(), crate::actions::CloseDiff);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(
+        window
+            .update(cx, |view, _, _| view.diff_view())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("a.rs")).unwrap(),
+        "fn a() {\n    let items = 1;\n}\n"
+    );
+
+    // Switching to b.rs prompts; Save writes a.rs to disk and moves to b.rs.
+    click(window, "diff-file-1", cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    wait_until(cx, |cx| {
+        diff.read_with(cx, |d, _| d.item().unwrap().display == "b.rs")
+    });
+    assert_eq!(
+        std::fs::read_to_string(project.join("a.rs")).unwrap(),
+        "fn a() {\n    let items = 1; // [1, 2] 修改\n}\n"
+    );
+    assert!(!diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+
+    // Edit b.rs and save directly with Cmd/Ctrl-S.
+    cx.simulate_keystrokes(window.into(), "secondary-a");
+    cx.simulate_input(window.into(), "fn b() {\n    let ok = false;\n}");
+    cx.run_until_parked();
+    assert!(diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+    cx.simulate_keystrokes(window.into(), "secondary-s");
+    cx.run_until_parked();
+    assert!(!diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+    assert_eq!(
+        std::fs::read_to_string(project.join("b.rs")).unwrap(),
+        "fn b() {\n    let ok = false;\n}\n"
+    );
+
+    // Make one more unsaved edit and Discard on close.
+    cx.simulate_input(window.into(), "// scratch");
+    cx.run_until_parked();
+    assert!(diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx)));
+    cx.dispatch_action(window.into(), crate::actions::CloseDiff);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Discard");
+    wait_until(cx, |cx| {
+        window
+            .update(cx, |view, _, _| view.diff_view())
+            .unwrap()
+            .is_none()
+    });
+    assert_eq!(
+        std::fs::read_to_string(project.join("b.rs")).unwrap(),
+        "fn b() {\n    let ok = false;\n}\n"
+    );
+}
+
+#[gpui::test]
+fn staged_diff_warns_on_diverged_worktree_and_history_diff_stays_read_only(
+    cx: &mut TestAppContext,
+) {
+    let _data = setup_models(cx, &[&FauxProvider::default()], false);
+    let (_dir, project) = project_dir();
+    git(&project, &["init", "-q"]);
+    for (key, value) in [
+        ("user.name", "Tester"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&project, &["config", key, value]);
+    }
+    std::fs::write(project.join("one.txt"), "v1\n").unwrap();
+    std::fs::write(project.join("two.txt"), "v1\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "first"]);
+
+    std::fs::write(project.join("one.txt"), "v2-staged\n").unwrap();
+    std::fs::write(project.join("two.txt"), "v2-committed\n").unwrap();
+    git(&project, &["add", "two.txt"]);
+    git(&project, &["commit", "-q", "-m", "second"]);
+
+    git(&project, &["add", "one.txt"]);
+    std::fs::write(project.join("one.txt"), "v3-worktree\n").unwrap();
+
+    let window = open(cx, &project);
+    let panel = window
+        .update(cx, |view, _, cx| {
+            view.changes_panel().read(cx).git().clone()
+        })
+        .unwrap();
+    click(window, "status-changes", cx);
+    settle(&panel, cx, |s| {
+        s.staged().count() == 1 && s.unstaged().count() == 1
+    });
+
+    // Staged diff starts at `v2-staged` while disk has `v3-worktree`: saving warns first.
+    click(window, "git-staged-file-0", cx);
+    wait_until(cx, |cx| {
+        window
+            .update(cx, |view, _, _| view.diff_view())
+            .unwrap()
+            .is_some()
+    });
+    let diff = window
+        .update(cx, |view, _, _| view.diff_view())
+        .unwrap()
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "secondary-a");
+    cx.simulate_input(window.into(), "v4-from-staged-editor");
+    cx.run_until_parked();
+    click(window, "diff-save", cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(project.join("one.txt")).unwrap(),
+        "v3-worktree\n"
+    );
+
+    click(window, "diff-save", cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Overwrite");
+    wait_until(cx, |cx| {
+        !diff.read_with(cx, |d, cx| d.has_unsaved_changes(cx))
+    });
+    assert_eq!(
+        std::fs::read_to_string(project.join("one.txt")).unwrap(),
+        "v4-from-staged-editor\n"
+    );
+    cx.dispatch_action(window.into(), crate::actions::CloseDiff);
+    cx.run_until_parked();
+
+    // Commit history diffs are strictly read-only, and `[` / `]` step between files.
+    click(window, "git-tab-history", cx);
+    wait_until(cx, |cx| {
+        panel.read_with(cx, |p, _| p.history().is_some_and(|h| h.len() == 2))
+    });
+    click(window, "git-commit-1", cx);
+    wait_until(cx, |cx| {
+        window
+            .update(cx, |view, _, _| view.diff_view())
+            .unwrap()
+            .is_some()
+    });
+    let hist_diff = window
+        .update(cx, |view, _, _| view.diff_view())
+        .unwrap()
+        .unwrap();
+    assert!(!hist_diff.read_with(cx, |d, _| d.is_editable()));
+    assert!(
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("diff-read-only")
+            .is_some()
+    );
+    assert_eq!(
+        hist_diff.read_with(cx, |d, _| d.item().unwrap().display.clone()),
+        "one.txt"
+    );
+    cx.simulate_keystrokes(window.into(), "]");
+    cx.run_until_parked();
+    assert_eq!(
+        hist_diff.read_with(cx, |d, _| d.item().unwrap().display.clone()),
+        "two.txt"
+    );
+}

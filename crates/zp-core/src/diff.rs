@@ -242,6 +242,234 @@ pub fn line_stats(before: Option<&str>, after: Option<&str>) -> (usize, usize) {
     (diff.added, diff.removed)
 }
 
+/// One row of a full-file unified diff, backing an editable buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FullUnifiedRow {
+    /// A removed line from `before` (1-based `old_line`), shown read-only inline.
+    Removed { old_line: usize, text: String },
+    /// A live line of the editable `after` buffer (1-based `new_line`).
+    Editable {
+        old_line: Option<usize>,
+        new_line: usize,
+        kind: LineKind,
+    },
+}
+
+/// One row of a full-file side-by-side diff, backing an editable right-hand buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FullSplitRow {
+    /// Left (`before`) line, or `None` when filler space aligns added lines on the right.
+    pub left: Option<SideLine>,
+    /// Right (`after`) 1-based buffer line and its diff kind, or `None` when filler space
+    /// aligns removed lines on the left.
+    pub right: Option<(usize, LineKind)>,
+    /// 0-based `after` buffer line to snap the cursor to if the user clicks a right-side filler.
+    pub snap_new_line: usize,
+}
+
+/// Full-document diff between `before` and an editable `after` buffer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FullDiff {
+    pub unified: Vec<FullUnifiedRow>,
+    pub split: Vec<FullSplitRow>,
+    /// Maps 0-based `after` buffer line -> index in `unified`.
+    pub unified_line_row: Vec<usize>,
+    /// Maps 0-based `after` buffer line -> index in `split`.
+    pub split_line_row: Vec<usize>,
+    pub first_unified_change: Option<usize>,
+    pub first_split_change: Option<usize>,
+    pub added: usize,
+    pub removed: usize,
+    pub max_old_line: usize,
+    pub max_new_line: usize,
+}
+
+impl FullDiff {
+    /// Computes full-file unified and side-by-side alignments between `before` and `after`.
+    /// `buffer_lines` is the number of editable lines in the buffer (at least 1).
+    pub fn compute(before: Option<&str>, after: &str, buffer_lines: usize) -> Self {
+        let old = before.unwrap_or_default();
+        let buffer_lines = buffer_lines.max(1);
+        let diff = TextDiff::configure()
+            .timeout(DIFF_DEADLINE)
+            .diff_lines(old, after);
+
+        let mut out = Self {
+            unified_line_row: vec![0; buffer_lines],
+            split_line_row: vec![0; buffer_lines],
+            max_new_line: buffer_lines,
+            ..Self::default()
+        };
+
+        let mut pending_removed: Vec<SideLine> = Vec::new();
+        let mut pending_added: Vec<usize> = Vec::new();
+        let mut next_new_zero = 0usize;
+
+        let flush_split = |out: &mut Self,
+                           removed: &mut Vec<SideLine>,
+                           added: &mut Vec<usize>,
+                           snap_line: usize| {
+            let count = removed.len().max(added.len());
+            if count == 0 {
+                return;
+            }
+            if out.first_split_change.is_none() {
+                out.first_split_change = Some(out.split.len());
+            }
+            let last_added = added.last().copied().map(|n| n - 1);
+            let mut left_iter = removed.drain(..);
+            let mut right_iter = added.drain(..);
+            for _ in 0..count {
+                let left = left_iter.next();
+                let right_num = right_iter.next();
+                let row_ix = out.split.len();
+                if let Some(new_num) = right_num
+                    && let Some(slot) = out.split_line_row.get_mut(new_num - 1)
+                {
+                    *slot = row_ix;
+                }
+                let snap = right_num
+                    .map(|n| n - 1)
+                    .or(last_added)
+                    .unwrap_or(snap_line)
+                    .min(buffer_lines - 1);
+                out.split.push(FullSplitRow {
+                    left,
+                    right: right_num.map(|n| (n, LineKind::Added)),
+                    snap_new_line: snap,
+                });
+            }
+        };
+
+        for change in diff.iter_all_changes() {
+            match change.tag() {
+                ChangeTag::Delete => {
+                    out.removed += 1;
+                    let old_line = change.old_index().unwrap_or(0) + 1;
+                    out.max_old_line = out.max_old_line.max(old_line);
+                    let text = strip_newline(change.value()).to_owned();
+                    if out.first_unified_change.is_none() {
+                        out.first_unified_change = Some(out.unified.len());
+                    }
+                    out.unified.push(FullUnifiedRow::Removed {
+                        old_line,
+                        text: text.clone(),
+                    });
+                    pending_removed.push(SideLine {
+                        number: old_line,
+                        kind: LineKind::Removed,
+                        text,
+                    });
+                }
+                ChangeTag::Insert => {
+                    out.added += 1;
+                    let new_zero = change.new_index().unwrap_or(next_new_zero);
+                    next_new_zero = new_zero + 1;
+                    let new_line = new_zero + 1;
+                    if out.first_unified_change.is_none() {
+                        out.first_unified_change = Some(out.unified.len());
+                    }
+                    let u_ix = out.unified.len();
+                    if let Some(slot) = out.unified_line_row.get_mut(new_zero) {
+                        *slot = u_ix;
+                    }
+                    out.unified.push(FullUnifiedRow::Editable {
+                        old_line: None,
+                        new_line,
+                        kind: LineKind::Added,
+                    });
+                    pending_added.push(new_line);
+                }
+                ChangeTag::Equal => {
+                    let old_line = change.old_index().unwrap_or(0) + 1;
+                    let new_zero = change.new_index().unwrap_or(next_new_zero);
+                    next_new_zero = new_zero + 1;
+                    let new_line = new_zero + 1;
+                    out.max_old_line = out.max_old_line.max(old_line);
+
+                    flush_split(&mut out, &mut pending_removed, &mut pending_added, new_zero);
+
+                    let u_ix = out.unified.len();
+                    if let Some(slot) = out.unified_line_row.get_mut(new_zero) {
+                        *slot = u_ix;
+                    }
+                    out.unified.push(FullUnifiedRow::Editable {
+                        old_line: Some(old_line),
+                        new_line,
+                        kind: LineKind::Context,
+                    });
+
+                    let s_ix = out.split.len();
+                    if let Some(slot) = out.split_line_row.get_mut(new_zero) {
+                        *slot = s_ix;
+                    }
+                    out.split.push(FullSplitRow {
+                        left: Some(SideLine {
+                            number: old_line,
+                            kind: LineKind::Context,
+                            text: strip_newline(change.value()).to_owned(),
+                        }),
+                        right: Some((new_line, LineKind::Context)),
+                        snap_new_line: new_zero,
+                    });
+                }
+            }
+        }
+
+        // If `after` was completely empty (0 bytes) or has trailing empty lines beyond `after`,
+        // ensure every editable buffer line `next_new_zero..buffer_lines` is represented.
+        if next_new_zero < buffer_lines {
+            for new_zero in next_new_zero..buffer_lines {
+                let new_line = new_zero + 1;
+                let u_ix = out.unified.len();
+                out.unified_line_row[new_zero] = u_ix;
+                out.unified.push(FullUnifiedRow::Editable {
+                    old_line: None,
+                    new_line,
+                    kind: LineKind::Context,
+                });
+                // Pair the empty buffer line with the first pending deletion in split view if any.
+                if !pending_removed.is_empty() && pending_added.is_empty() && new_zero == 0 {
+                    let first_left = pending_removed.remove(0);
+                    if out.first_split_change.is_none() {
+                        out.first_split_change = Some(out.split.len());
+                    }
+                    let s_ix = out.split.len();
+                    out.split_line_row[0] = s_ix;
+                    out.split.push(FullSplitRow {
+                        left: Some(first_left),
+                        right: Some((1, LineKind::Context)),
+                        snap_new_line: 0,
+                    });
+                } else {
+                    flush_split(
+                        &mut out,
+                        &mut pending_removed,
+                        &mut pending_added,
+                        new_zero.saturating_sub(1),
+                    );
+                    let s_ix = out.split.len();
+                    out.split_line_row[new_zero] = s_ix;
+                    out.split.push(FullSplitRow {
+                        left: None,
+                        right: Some((new_line, LineKind::Context)),
+                        snap_new_line: new_zero,
+                    });
+                }
+            }
+        }
+
+        flush_split(
+            &mut out,
+            &mut pending_removed,
+            &mut pending_added,
+            buffer_lines - 1,
+        );
+
+        out
+    }
+}
+
 fn strip_newline(text: &str) -> &str {
     let text = text.strip_suffix('\n').unwrap_or(text);
     text.strip_suffix('\r').unwrap_or(text)
@@ -316,5 +544,30 @@ mod tests {
         assert!(
             matches!(&rows[1], SplitRow::Lines { left: None, right: Some(r) } if r.text == "b")
         );
+    }
+
+    #[test]
+    fn full_diff_maps_every_editable_line_including_empty_and_identical() {
+        let full = FullDiff::compute(Some("a\nb\nc\n"), "a\nB1\nB2\nc\n", 4);
+        assert_eq!((full.added, full.removed), (2, 1));
+        assert_eq!(full.unified_line_row, [0, 2, 3, 4]);
+        assert_eq!(full.split_line_row, [0, 1, 2, 3]);
+        assert_eq!(full.first_unified_change, Some(1));
+        assert_eq!(full.first_split_change, Some(1));
+
+        // Identical files still expose all editable lines.
+        let same = FullDiff::compute(Some("x\ny\n"), "x\ny\n", 2);
+        assert_eq!((same.added, same.removed), (0, 0));
+        assert_eq!(same.unified.len(), 2);
+        assert_eq!(same.split.len(), 2);
+        assert_eq!(same.first_unified_change, None);
+
+        // Clearing the entire buffer still keeps line 1 editable alongside removed lines.
+        let cleared = FullDiff::compute(Some("old1\nold2\n"), "", 1);
+        assert_eq!((cleared.added, cleared.removed), (0, 2));
+        assert_eq!(cleared.unified.len(), 3);
+        assert_eq!(cleared.unified_line_row, [2]);
+        assert_eq!(cleared.split.len(), 2);
+        assert_eq!(cleared.split_line_row, [0]);
     }
 }

@@ -10,6 +10,7 @@ mod command_palette;
 mod context_menu;
 mod conversation;
 mod diff_view;
+mod editor;
 mod git_panel;
 #[cfg(target_os = "macos")]
 mod macos;

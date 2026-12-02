@@ -29,7 +29,7 @@ pub(crate) const MAX_HIGHLIGHTED_BYTES: usize = 256 * 1024;
 const MAX_CACHED: usize = 256;
 const MAX_CHECKPOINTS: usize = 16;
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+pub(crate) static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEMES: LazyLock<two_face::theme::EmbeddedLazyThemeSet> =
     LazyLock::new(two_face::theme::extra);
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
@@ -107,7 +107,7 @@ fn alias(language: &str) -> &str {
 }
 
 /// The grammar for a fence's language (`rust`, `rs`, `TypeScript`, `Cargo.toml`…).
-fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
+pub(crate) fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
     let language = language.trim().to_ascii_lowercase();
     let language = alias(&language);
     if matches!(language, "" | "text" | "plain" | "plaintext" | "txt") {
@@ -126,7 +126,7 @@ fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
         .filter(|syntax| syntax.name != "Plain Text")
 }
 
-fn theme(dark: bool) -> &'static Theme {
+pub(crate) fn theme(dark: bool) -> &'static Theme {
     THEMES.get(if dark {
         EmbeddedThemeName::OneHalfDark
     } else {
@@ -275,7 +275,7 @@ fn compute(
 }
 
 /// The theme style as a text highlight; `None` when it is plain text.
-fn to_highlight(
+pub(crate) fn to_highlight(
     style: syntect::highlighting::Style,
     default_color: Option<syntect::highlighting::Color>,
 ) -> Option<HighlightStyle> {

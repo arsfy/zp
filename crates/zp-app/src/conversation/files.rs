@@ -190,6 +190,11 @@ impl ConversationView {
         let this = cx.entity().downgrade();
         let id = call_id.to_owned();
         let reverted = self.change_log().tool_reverted(call_id);
+        let disk_snapshot: Option<Arc<str>> = (!reverted && after.is_some())
+            .then(|| zp_core::git::file_in_worktree(&change.path).into_text())
+            .flatten()
+            .map(Arc::from);
+        let editable = disk_snapshot.is_some();
         Some(DiffItem {
             display: self.display_path(&change.path),
             path: change.path.clone(),
@@ -197,6 +202,8 @@ impl ConversationView {
             before,
             after,
             too_large: false,
+            editable,
+            disk_snapshot,
             status: if reverted {
                 RevertStatus::Reverted
             } else {
@@ -306,6 +313,11 @@ impl ConversationView {
                 };
                 let (before, after) = load_pair(blobs.as_ref(), &net).ok()?;
                 let reverted = records.iter().all(|record| record.reverted);
+                let disk_snapshot: Option<Arc<str>> = (!reverted && after.is_some())
+                    .then(|| zp_core::git::file_in_worktree(&path).into_text())
+                    .flatten()
+                    .map(Arc::from);
+                let editable = disk_snapshot.is_some();
                 let this = this.clone();
                 let id = call_id.to_owned();
                 let file = path.clone();
@@ -316,6 +328,8 @@ impl ConversationView {
                     before,
                     after,
                     too_large: false,
+                    editable,
+                    disk_snapshot,
                     status: if reverted {
                         RevertStatus::Reverted
                     } else {
@@ -396,6 +410,12 @@ impl ConversationView {
                 let this = this.clone();
                 let path = file.path.clone();
                 let status = log.revert_status(scope, Some(&path));
+                let disk_snapshot: Option<Arc<str>> = (status != RevertStatus::Reverted
+                    && after.is_some())
+                .then(|| zp_core::git::file_in_worktree(&path).into_text())
+                .flatten()
+                .map(Arc::from);
+                let editable = disk_snapshot.is_some();
                 Some(DiffItem {
                     display: self.display_path(&file.path),
                     path: file.path,
@@ -403,6 +423,8 @@ impl ConversationView {
                     before,
                     after,
                     too_large: false,
+                    editable,
+                    disk_snapshot,
                     status,
                     revert: (status != RevertStatus::Reverted).then(|| {
                         Rc::new(move |window: &mut Window, cx: &mut App| {
