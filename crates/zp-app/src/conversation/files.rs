@@ -164,6 +164,21 @@ impl ConversationView {
         result
     }
 
+    /// Shows tool call `call_id`'s change in the diff view.
+    pub(crate) fn open_tool_diff(
+        &mut self,
+        call_id: &str,
+        change: &RecordedChange,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self.tool_diff_item(call_id, change, cx) {
+            cx.emit(ConversationEvent::OpenDiff {
+                items: vec![item],
+                index: 0,
+            });
+        }
+    }
+
     /// The full diff of tool call `call_id`'s change.
     pub(crate) fn tool_diff_item(
         &self,

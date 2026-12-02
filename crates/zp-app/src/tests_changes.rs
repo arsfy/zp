@@ -369,6 +369,15 @@ fn individual_edit_card_revert_protects_external_changes(cx: &mut TestAppContext
     idle(&conversation, 3, cx);
     let call = tool_calls(&conversation, cx).remove(0);
     conversation.update(cx, |view, cx| view.toggle_tool(&call, 1, true, cx));
+    // The card's header opens the full diff.
+    click(window, "tool-open-diff", cx);
+    cx.run_until_parked();
+    let diff = with_window(window, cx, |view, _, _| view.diff_view()).unwrap();
+    diff.read_with(cx, |view, _| {
+        assert_eq!(view.item().unwrap().after.as_deref(), Some("ONE\n"))
+    });
+    cx.dispatch_action(window.into(), CloseDiff);
+    cx.run_until_parked();
     click(window, "tool-revert", cx);
     assert!(cx.has_pending_prompt());
     assert_eq!(read(&project, "a.txt").as_deref(), Some("ONE\n"));

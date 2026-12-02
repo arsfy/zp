@@ -23,7 +23,7 @@ use super::files::TurnChangeFile;
 use super::permissions::permission_mode_color;
 use super::progress::format_elapsed;
 use super::transcript::{Row, ToolStatus};
-use super::{COMPOSER_CARD_RADIUS, ConversationEvent, ConversationView, Picker};
+use super::{COMPOSER_CARD_RADIUS, ConversationView, Picker};
 use crate::actions::KEY_SEND;
 use crate::diff_view::{DiffColors, Gutters, render_unified_row};
 use crate::markdown::{IdGen, MarkdownStyle, render_markdown};
@@ -194,6 +194,7 @@ const ICON_EDIT: &[u8] = include_bytes!("../../../../assets/icons/pencil.svg");
 const ICON_BRANCH: &[u8] = include_bytes!("../../../../assets/icons/git-branch.svg");
 const ICON_FORK: &[u8] = include_bytes!("../../../../assets/icons/square-arrow-out-up-right.svg");
 const ICON_REVERT: &[u8] = include_bytes!("../../../../assets/icons/undo-2.svg");
+const ICON_OPEN_DIFF: &[u8] = include_bytes!("../../../../assets/icons/maximize-2.svg");
 const ICON_DROPDOWN: &[u8] = include_bytes!("../../../../assets/icons/triangle-down.svg");
 
 fn format_message_time(timestamp: i64, now: DateTime<Local>) -> Option<String> {
@@ -1273,6 +1274,22 @@ impl ConversationView {
                         .child("Reverted"),
                 )
             })
+            .when_some(change.clone(), |header, change| {
+                let call_id = call.id.clone();
+                header.child(
+                    icon_button(
+                        ElementId::Name(format!("open-diff-{call_id}").into()),
+                        ICON_OPEN_DIFF,
+                        "Open diff",
+                        cx,
+                    )
+                    .debug_selector(|| "tool-open-diff".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_tool_diff(&call_id, &change, cx);
+                    })),
+                )
+            })
             .when_some(
                 change
                     .as_ref()
@@ -1717,34 +1734,22 @@ impl ConversationView {
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let diff_colors = DiffColors::of(cx);
-        let footer = |hidden: Option<String>| {
+        // The rest of a long diff is one click away (the header's button opens it too).
+        let more = |hidden: usize| {
             let call_id = call_id.to_owned();
             let change = change.clone();
             div()
-                .flex()
-                .items_center()
-                .justify_between()
+                .id(ElementId::Name(format!("diff-more-{call_id}").into()))
+                .debug_selector(|| "tool-diff-more".into())
                 .px_3()
-                .py_1()
+                .py_0p5()
                 .text_size(px(12.))
                 .text_color(colors.text_muted)
-                .child(div().children(hidden))
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("open-diff-{call_id}").into()))
-                        .px_1p5()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover_style(|s| s.bg(colors.surface_hover).text_color(colors.text))
-                        .child("Open diff")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(item) = this.tool_diff_item(&call_id, &change, cx) {
-                                cx.emit(ConversationEvent::OpenDiff {
-                                    items: vec![item],
-                                    index: 0,
-                                });
-                            }
-                        })),
+                .cursor_pointer()
+                .hover_style(|s| s.text_color(colors.text))
+                .child(format!("… {hidden} more lines"))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_tool_diff(&call_id, &change, cx)),
                 )
         };
         let content = match &*self.tool_diff(call_id, change) {
@@ -1767,7 +1772,6 @@ impl ConversationView {
                 div()
                     .flex()
                     .flex_col()
-                    .py_1()
                     .children(tool_diff.rows.iter().take(INLINE_DIFF_ROWS).map(|row| {
                         render_unified_row(
                             row,
@@ -1776,9 +1780,7 @@ impl ConversationView {
                             None,
                         )
                     }))
-                    .child(footer(
-                        (hidden > 0).then(|| format!("… {hidden} more lines")),
-                    ))
+                    .when(hidden > 0, |rows| rows.child(more(hidden)))
                     .into_any_element()
             }
         };
