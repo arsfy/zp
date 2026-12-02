@@ -613,3 +613,131 @@ fn temporary_files_a_run_created_can_be_measured_and_deleted(cx: &mut TestAppCon
     wait_until(cx, |_| !made.exists());
     assert!(root.path.exists(), "only what the run created");
 }
+
+#[gpui::test]
+fn a_subagent_with_write_access_asks_on_its_card_and_its_changes_are_diffed_and_reverted(
+    cx: &mut TestAppContext,
+) {
+    use zp_core::subagents::{Report, SubagentSettings};
+
+    let faux = FauxProvider::default();
+    // Following the main model, the parent and the child share the scripted provider.
+    faux.push(FauxResponse::tool_call(
+        "subagent",
+        json!({"task": "Fix the files"}),
+    ));
+    faux.push(FauxResponse::blocks(vec![
+        FauxBlock::ToolCall {
+            name: "edit".into(),
+            arguments: json!({"path": "a.txt", "edits": [{"oldText": "one", "newText": "ONE"}]}),
+        },
+        FauxBlock::ToolCall {
+            name: "write".into(),
+            arguments: json!({"path": "b.txt", "content": "new\n"}),
+        },
+        FauxBlock::ToolCall {
+            name: "bash".into(),
+            arguments: json!({"command": "touch made.txt"}),
+        },
+    ]));
+    faux.push(FauxResponse::text("Changed a.txt and b.txt"));
+    faux.push(FauxResponse::text("Done"));
+    let data = setup_models(cx, &[&faux], false);
+    set_permission_mode(&data, PermissionMode::Ask);
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            settings.subagents = Some(SubagentSettings {
+                enabled: Some(true),
+                allow_writes: Some(true),
+                ..SubagentSettings::default()
+            });
+        })
+        .unwrap()
+    });
+    let (_dir, project) = project_dir();
+    std::fs::write(project.join("a.txt"), "one\n").unwrap();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "Delegate the fix", cx);
+
+    // The child's first change waits for the user on the subagent's card.
+    wait_until(cx, |cx| {
+        conversation.read_with(cx, |view, _| view.pending_approvals().next().is_some())
+    });
+    let call_id = conversation.read_with(cx, |view, _| {
+        view.transcript()
+            .assistant(1)
+            .unwrap()
+            .tool_calls()
+            .next()
+            .unwrap()
+            .id
+            .clone()
+    });
+    let request = conversation.read_with(cx, |view, _| view.pending_approvals().next().cloned());
+    let request = request.unwrap();
+    assert_eq!(request.tool_call_id, call_id);
+    assert_eq!(request.tool_name, "edit");
+    // Approving file changes for the session lets the second one through; the command
+    // still asks, also on the subagent's card.
+    click(window, "approval-approve-session", cx);
+    wait_until(cx, |cx| {
+        conversation.read_with(cx, |view, _| {
+            view.pending_approvals()
+                .next()
+                .is_some_and(|request| request.tool_name == "bash")
+        })
+    });
+    let request = conversation.read_with(cx, |view, _| view.pending_approvals().next().cloned());
+    assert_eq!(request.unwrap().tool_call_id, call_id);
+    assert!(std::fs::read_to_string(project.join("b.txt")).is_ok());
+    click(window, "approval-approve", cx);
+    idle(&conversation, 3, cx);
+    assert!(project.join("made.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("a.txt")).unwrap(),
+        "ONE\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("b.txt")).unwrap(),
+        "new\n"
+    );
+    let report = conversation.read_with(cx, |view, _| {
+        Report::from_details(view.transcript().tool(&call_id)?.details.as_ref()?)
+    });
+    assert!(report.unwrap().writes);
+
+    // The card lists the changed files; each opens the diff view.
+    conversation.update(cx, |view, cx| view.toggle_tool(&call_id, 1, false, cx));
+    click(window, "subagent-file-1", cx);
+    cx.run_until_parked();
+    let diff = window
+        .update(cx, |view, _, _| view.diff_view())
+        .unwrap()
+        .expect("the diff view opens");
+    diff.read_with(cx, |diff, _| {
+        assert_eq!(diff.item().unwrap().display, "b.txt");
+        assert_eq!(diff.item().unwrap().after.as_deref(), Some("new\n"));
+    });
+    cx.dispatch_action(window.into(), crate::actions::CloseDiff);
+    cx.run_until_parked();
+
+    // The turn's changes include the subagent's, and reverting its card undoes both.
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view
+            .change_log()
+            .files(zp_core::changes::Scope::Session)
+            .len()),
+        2
+    );
+    click(window, "tool-revert", cx);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "reverting asks first");
+    cx.simulate_prompt_answer("Revert");
+    wait_until(cx, |_| !project.join("b.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert!(conversation.read_with(cx, |view, _| view.change_log().tool_reverted(&call_id)));
+}

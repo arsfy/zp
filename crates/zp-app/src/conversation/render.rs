@@ -1142,7 +1142,15 @@ impl ConversationView {
             .filter(|state| state.status == ToolStatus::Done)
             .and_then(|state| state.details.as_ref())
             .and_then(RecordedChange::from_details);
-        let reverted = change.is_some() && self.change_log().tool_reverted(&call.id);
+        let log = self.change_log();
+        // A subagent allowed to edit records each file it changed under its call.
+        let subagent_changed = is_subagent && !log.tool_changes(&call.id).is_empty();
+        let reverted = (change.is_some() || subagent_changed) && log.tool_reverted(&call.id);
+        let revertible = !reverted
+            && (change
+                .as_ref()
+                .is_some_and(|change| !change.before.same_as(&change.after))
+                || (subagent_changed && !log.tool_revert_targets(&call.id).is_empty()));
         let expanded = self.tool_is_expanded(row, call, change.is_some(), cx);
         let openness = self
             .disclosures
@@ -1290,34 +1298,47 @@ impl ConversationView {
                     })),
                 )
             })
-            .when_some(
-                change
-                    .as_ref()
-                    .filter(|change| !reverted && !change.before.same_as(&change.after)),
-                |header, _| {
-                    let call_id = call.id.clone();
-                    header.child(
-                        icon_button(
-                            ElementId::Name(format!("revert-tool-{call_id}").into()),
-                            ICON_REVERT,
-                            "Revert this edit",
-                            cx,
-                        )
-                        .debug_selector(|| "tool-revert".into())
-                        .when(self.is_busy(), |button| {
-                            button.opacity(0.4).cursor(gpui::CursorStyle::Arrow)
-                        })
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                if !this.is_busy() {
-                                    this.revert_tool_call(&call_id, window, cx);
-                                }
-                            },
-                        )),
+            .when(subagent_changed, |header| {
+                let call_id = call.id.clone();
+                header.child(
+                    icon_button(
+                        ElementId::Name(format!("open-diff-{call_id}").into()),
+                        ICON_OPEN_DIFF,
+                        "Open diff",
+                        cx,
                     )
-                },
-            )
+                    .debug_selector(|| "tool-open-diff".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_subagent_diff(&call_id, 0, cx);
+                    })),
+                )
+            })
+            .when(revertible, |header| {
+                let call_id = call.id.clone();
+                header.child(
+                    icon_button(
+                        ElementId::Name(format!("revert-tool-{call_id}").into()),
+                        ICON_REVERT,
+                        if is_subagent {
+                            "Revert the subagent's changes"
+                        } else {
+                            "Revert this edit"
+                        },
+                        cx,
+                    )
+                    .debug_selector(|| "tool-revert".into())
+                    .when(self.is_busy(), |button| {
+                        button.opacity(0.4).cursor(gpui::CursorStyle::Arrow)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if !this.is_busy() {
+                            this.revert_tool_call(&call_id, window, cx);
+                        }
+                    })),
+                )
+            })
             .on_click(
                 cx.listener(move |this, _, _, cx| this.toggle_tool(&call_id, row, expanded, cx)),
             );
@@ -1517,6 +1538,11 @@ impl ConversationView {
             Some(profile) => format!("{profile} · {}", report.model),
             None => report.model.clone(),
         };
+        let model = if report.writes {
+            format!("{model} · can edit files and run commands")
+        } else {
+            model
+        };
         let body = div()
             .px_3()
             .py_2()
@@ -1553,12 +1579,61 @@ impl ConversationView {
                 .text_color(colors.text_muted)
                 .child(expand_tabs(&line, TAB_WIDTH).into_owned())
         });
+        let files = self.subagent_files(&call.id);
+        let changed = (!files.is_empty()).then(|| {
+            let rows = files.into_iter().enumerate().map(|(index, file)| {
+                let id = call.id.clone();
+                div()
+                    .id(ElementId::Name(
+                        format!("subagent-file-{}-{index}", call.id).into(),
+                    ))
+                    .debug_selector(move || format!("subagent-file-{index}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .hover_style(|s| s.text_color(colors.text))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(cx.theme().metrics.mono_font.clone())
+                            .text_size(px(11.))
+                            .child(self.display_path(&file.path)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(colors.success)
+                            .child(format!("+{}", file.added)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(colors.error)
+                            .child(format!("−{}", file.removed)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_subagent_diff(&id, index, cx);
+                    }))
+            });
+            div()
+                .debug_selector(|| "subagent-changed-files".into())
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().text_color(colors.text_muted).child("Changed files"))
+                .children(rows)
+        });
         let body = body
             .children(
                 subagent_stats(report)
                     .map(|stats| div().text_color(colors.text_muted).child(stats)),
             )
-            .children(steps);
+            .children(steps)
+            .children(changed);
         let concluded = matches!(
             report.status,
             SubagentStatus::Completed | SubagentStatus::Truncated

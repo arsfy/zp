@@ -24,7 +24,7 @@ English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-HK.md)
 
 Now we have:
 
-- **Agent & Tools**: Minimalist built-in toolset (`read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `todo`), interactive `ask`, parallel read-only `subagent` workers, and `/plan` mode.
+- **Agent & Tools**: Minimalist built-in toolset (`read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `todo`), interactive `ask`, parallel `subagent` workers (read-only, or with write access — edits and commands — where you allow it), and `/plan` mode.
 - **Permissions & Auto-review**: Four permission modes backed by static shell classification, session scratch dirs, and command auto-review via an LLM or TypeSafe Jev.
 - **Sessions & Checkpoints**: Branching session tree, in-flight message queue (`Edit` / `Withdraw` / `Interrupt & Send`), auto-compaction, and per-turn file snapshots & rollback.
 - **Project GUI, Git & Terminal**: Native GPUI interface with `@file` completion, live-streamed & syntax-highlighted diffs, built-in terminal, and a Git panel with AI commit messages.

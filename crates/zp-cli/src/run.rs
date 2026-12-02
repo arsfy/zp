@@ -780,6 +780,32 @@ fn indent(lines: &[&str]) -> String {
 }
 
 fn summarize_result(tool: &str, result: &AgentToolResult, is_error: bool) -> String {
+    let summary = summarize_output(tool, result, is_error);
+    // The files a subagent changed, also when it then failed.
+    let changed: Vec<String> = result
+        .details
+        .as_ref()
+        .filter(|details| details.get("changes").is_some())
+        .map(RecordedChange::all_from_details)
+        .unwrap_or_default()
+        .iter()
+        .map(|change| {
+            format!(
+                "  changed {} +{} -{}",
+                change.path.display(),
+                change.added,
+                change.removed
+            )
+        })
+        .collect();
+    match (summary.is_empty(), changed.is_empty()) {
+        (_, true) => summary,
+        (true, false) => changed.join("\n"),
+        (false, false) => format!("{summary}\n{}", changed.join("\n")),
+    }
+}
+
+fn summarize_output(tool: &str, result: &AgentToolResult, is_error: bool) -> String {
     const PREVIEW_LINES: usize = 8;
     let text: String = result
         .content

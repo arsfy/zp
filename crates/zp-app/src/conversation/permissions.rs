@@ -445,8 +445,21 @@ impl ConversationView {
             .reasons
             .iter()
             .any(|r| matches!(r, AskReason::OutsideProject(_)));
+        // A subagent with write access asks about its changes and commands on its own card.
+        let from_subagent = request.tool_name != zp_core::subagents::TOOL_NAME
+            && self
+                .transcript
+                .row_of_tool(call_id)
+                .and_then(|row| self.transcript.assistant(row))
+                .and_then(|message| message.tool_calls().find(|call| call.id == call_id))
+                .is_some_and(|call| call.name == zp_core::subagents::TOOL_NAME);
         let title = match request.kind {
+            ToolKind::Execute if from_subagent => "Let the subagent run this command?",
             ToolKind::Execute => "Run this command?",
+            ToolKind::Edit if from_subagent && outside => {
+                "Let the subagent change a file outside the project?"
+            }
+            ToolKind::Edit if from_subagent => "Let the subagent apply this change?",
             ToolKind::Edit if outside => "Change a file outside the project?",
             ToolKind::Edit => "Apply this change?",
             ToolKind::Read => "Read outside the project?",

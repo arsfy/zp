@@ -22,6 +22,7 @@ fn profile(model: &FauxProvider) -> Profile {
         model: model.model().qualified_id(),
         description: "Locate evidence".into(),
         thinking: ThinkingLevel::Low,
+        writes: false,
     }
 }
 
@@ -39,6 +40,22 @@ fn coding(
     settings: SubagentSettings,
     approver: Option<Arc<dyn Approver>>,
 ) -> CodingSession {
+    coding_in_mode(
+        root,
+        providers,
+        settings,
+        approver,
+        PermissionMode::FullAuto,
+    )
+}
+
+fn coding_in_mode(
+    root: &Path,
+    providers: &[&FauxProvider],
+    settings: SubagentSettings,
+    approver: Option<Arc<dyn Approver>>,
+    mode: PermissionMode,
+) -> CodingSession {
     let mut models = Models::new();
     for provider in providers {
         models.set_provider(Arc::new((*provider).clone()));
@@ -49,8 +66,9 @@ fn coding(
     options.permissions = approver.map(|approver| {
         Arc::new(PermissionGate::new(
             PermissionPolicy {
-                mode: PermissionMode::FullAuto,
-                root: root.to_owned(),
+                mode,
+                // Canonical, as the app sets it.
+                root: root.canonicalize().unwrap(),
                 ..PermissionPolicy::default()
             },
             approver,
@@ -613,4 +631,210 @@ async fn progress_shows_the_childs_thinking_and_tool_calls() {
     assert_eq!(report.step_count, 1);
     assert_eq!(report.steps[0].status, StepStatus::Done);
     assert!(report.activity.is_none(), "nothing streams once it is done");
+}
+
+fn edit_call(path: &str, old: &str, new: &str) -> FauxBlock {
+    FauxBlock::ToolCall {
+        name: "edit".into(),
+        arguments: json!({"path": path, "edits": [{"oldText": old, "newText": new}]}),
+    }
+}
+
+fn write_call(path: &str, content: &str) -> FauxBlock {
+    FauxBlock::ToolCall {
+        name: "write".into(),
+        arguments: json!({"path": path, "content": content}),
+    }
+}
+
+fn bash_call(command: &str) -> FauxBlock {
+    FauxBlock::ToolCall {
+        name: "bash".into(),
+        arguments: json!({"command": command}),
+    }
+}
+
+fn tool_names(request: &zp_ai::Context) -> Vec<&str> {
+    request
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn subagents_with_write_access_change_files_run_commands_and_record_the_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    // Following the main model, the parent and the child share the scripted provider.
+    let model = FauxProvider::default();
+    model.push(delegate(json!({"task": "fix a.txt"})));
+    model.push(FauxResponse::blocks(vec![
+        edit_call("a.txt", "one", "ONE"),
+        write_call("src/new.txt", "created\n"),
+        write_call(".env", "SECRET=1\n"),
+        write_call("../outside.txt", "escaped\n"),
+        bash_call("echo checked > checked.txt"),
+    ]));
+    model.push(FauxResponse::text("Changed a.txt and src/new.txt"));
+    model.push(FauxResponse::text("Done"));
+    let approver = Arc::new(Deny::default());
+    let coding = coding_in_mode(
+        &root,
+        &[&model],
+        SubagentSettings {
+            allow_writes: Some(true),
+            ..settings()
+        },
+        Some(approver.clone()),
+        PermissionMode::AutoEdit,
+    );
+    let messages = coding.prompt("go").await.unwrap();
+
+    let requests = model.requests();
+    let child_tools = tool_names(&requests[1]);
+    assert_eq!(
+        child_tools,
+        ["read", "grep", "find", "ls", "edit", "write", "bash"]
+    );
+    assert!(
+        serde_json::to_string(&requests[0].tools)
+            .unwrap()
+            .contains("run commands with bash"),
+        "the parent is told subagents may edit and run commands"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "ONE\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/new.txt")).unwrap(),
+        "created\n"
+    );
+    assert!(
+        !root.join(".env").exists(),
+        "credential files stay untouched"
+    );
+    assert!(!dir.path().join("outside.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("checked.txt"))
+            .unwrap()
+            .trim(),
+        "checked",
+        "commands run in the workspace"
+    );
+    assert!(
+        approver.0.lock().unwrap().is_empty(),
+        "Auto-approve edits applies to the changes and the echo write"
+    );
+
+    let report = &reports(&messages)[0];
+    assert!(report.writes);
+    assert_eq!(report.status, Status::Completed);
+    let result = messages
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .find(|result| result.tool_name == TOOL_NAME)
+        .unwrap();
+    let changes =
+        zp_core::checkpoint::RecordedChange::all_from_details(result.details.as_ref().unwrap());
+    assert_eq!(changes.len(), 2);
+    // The parent session sees the changes like its own, for diffs and reverts.
+    let log = coding.change_log();
+    assert_eq!(log.tool_changes(&result.tool_call_id).len(), 2);
+    assert_eq!(log.tool_revert_targets(&result.tool_call_id).len(), 2);
+}
+
+#[tokio::test]
+async fn subagent_changes_and_commands_follow_the_permission_mode_on_the_subagent_card() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let model = FauxProvider::default();
+    model.push(delegate(json!({"task": "fix a.txt"})));
+    model.push(FauxResponse::blocks(vec![
+        edit_call("a.txt", "one", "ONE"),
+        bash_call("touch made.txt"),
+    ]));
+    model.push(FauxResponse::text("The user declined the change"));
+    model.push(FauxResponse::text("Done"));
+    let approver = Arc::new(Deny::default());
+    let coding = coding_in_mode(
+        dir.path(),
+        &[&model],
+        SubagentSettings {
+            allow_writes: Some(true),
+            ..settings()
+        },
+        Some(approver.clone()),
+        PermissionMode::Ask,
+    );
+    let messages = coding.prompt("go").await.unwrap();
+    let call_id = messages
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .find(|result| result.tool_name == TOOL_NAME)
+        .unwrap()
+        .tool_call_id
+        .clone();
+    let requests = approver.0.lock().unwrap();
+    let asked: Vec<_> = requests
+        .iter()
+        .map(|request| (request.tool_call_id.as_str(), request.tool_name.as_str()))
+        .collect();
+    // Both on the subagent's card: the change and the command.
+    assert_eq!(
+        asked,
+        [(call_id.as_str(), "edit"), (call_id.as_str(), "bash")]
+    );
+    assert_eq!(requests[1].command.as_deref(), Some("touch made.txt"));
+    assert!(!dir.path().join("made.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert!(coding.change_log().tool_changes(&call_id).is_empty());
+    // The child saw the denial.
+    let child_results = serde_json::to_string(&model.requests()[2].messages).unwrap();
+    assert!(child_results.contains("denied"), "{child_results}");
+}
+
+#[tokio::test]
+async fn each_task_profile_decides_whether_its_subagents_have_write_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = FauxProvider::new("parent");
+    let child = FauxProvider::new("child");
+    let mut config = settings();
+    config.assignment = Some(Assignment::TaskProfiles);
+    config.profiles.insert("look".into(), profile(&child));
+    config.profiles.insert(
+        "fix".into(),
+        Profile {
+            writes: true,
+            ..profile(&child)
+        },
+    );
+    parent.push(delegate(json!({"task": "look around", "profile": "look"})));
+    parent.push(delegate(json!({"task": "fix it", "profile": "fix"})));
+    parent.push(FauxResponse::text("Done"));
+    child.push(FauxResponse::text("Looked"));
+    child.push(FauxResponse::text("Fixed"));
+    // Profiles that may not edit stay read-only even with the Follow main model switch on.
+    config.allow_writes = Some(true);
+    let coding = coding(dir.path(), &[&parent, &child], config, None);
+    let messages = coding.prompt("go").await.unwrap();
+    let writes: Vec<bool> = reports(&messages).iter().map(|r| r.writes).collect();
+    assert_eq!(writes, [false, true]);
+    let requests = child.requests();
+    assert_eq!(tool_names(&requests[0]), ["read", "grep", "find", "ls"]);
+    assert_eq!(
+        tool_names(&requests[1]),
+        ["read", "grep", "find", "ls", "edit", "write", "bash"]
+    );
+    let schema = serde_json::to_string(&parent.requests()[0].tools).unwrap();
+    assert!(
+        schema.contains("fix (can edit files and run commands)")
+            && schema.contains("look (read-only)")
+    );
 }

@@ -11,7 +11,7 @@ use zp_core::checkpoint::{BlobStore, RecordedChange};
 use zp_core::diff::{DEFAULT_CONTEXT, FileDiff};
 use zp_core::restore::{FileTarget, Outcome, RestorePlan};
 
-use super::transcript::{Row, ToolStatus};
+use super::transcript::Row;
 use super::{ConversationEvent, ConversationView};
 use crate::diff_view::{DiffItem, UnifiedRow, unified_rows};
 
@@ -212,44 +212,61 @@ impl ConversationView {
         })
     }
 
-    /// Reverts one tool call, preserving subsequent non-conflicting edits to the file.
+    /// Reverts one tool call (every file a subagent changed), preserving subsequent
+    /// non-conflicting edits to the files.
     pub(crate) fn revert_tool_call(
         &mut self,
         call_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.revert_tool_call_files(call_id, None, window, cx);
+    }
+
+    /// Reverts what tool call `call_id` changed in `path` (all its files for `None`).
+    pub(crate) fn revert_tool_call_files(
+        &mut self,
+        call_id: &str,
+        path: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let log = self.change_log();
-        if log.tool_reverted(call_id) {
+        let targets: Vec<FileTarget> = log
+            .tool_revert_targets(call_id)
+            .into_iter()
+            .filter(|target| path.is_none_or(|path| target.path == path))
+            .collect();
+        if targets.is_empty() {
             return;
         }
-        let Some(change) = self
+        let subagent = self
             .transcript
             .tool(call_id)
-            .filter(|state| state.status == ToolStatus::Done)
             .and_then(|state| state.details.as_ref())
-            .and_then(RecordedChange::from_details)
-        else {
-            return;
-        };
-        let description = format!("Reverted edit to {}", self.display_path(&change.path));
-        let target = FileTarget {
-            path: change.path,
-            expected: change.after,
-            target: change.before,
+            .and_then(zp_core::subagents::Report::from_details)
+            .is_some();
+        let files = targets
+            .iter()
+            .map(|target| self.display_path(&target.path))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let description = if subagent {
+            format!("Reverted subagent changes to {files}")
+        } else {
+            format!("Reverted edit to {files}")
         };
         let sources = log
-            .groups
-            .iter()
-            .flat_map(|group| &group.changes)
-            .filter(|record| record.tool_call_id.as_deref() == Some(call_id))
+            .tool_changes(call_id)
+            .into_iter()
+            .filter(|record| path.is_none_or(|path| record.change.path == path))
             .map(|record| RestoreSource {
                 entry_id: record.entry_id.clone(),
                 path: record.change.path.clone(),
             })
             .collect();
         self.run_restore(
-            vec![target],
+            targets,
             RestoreRecord {
                 description,
                 sources,
@@ -257,6 +274,102 @@ impl ConversationView {
             window,
             cx,
         );
+    }
+
+    /// The net change of each file a subagent changed, for the diff view; each offers
+    /// reverting that file.
+    pub(crate) fn subagent_diff_items(&self, call_id: &str, cx: &Context<Self>) -> Vec<DiffItem> {
+        let log = self.change_log();
+        let blobs = self.blobs();
+        let this = cx.entity().downgrade();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for record in log.tool_changes(call_id) {
+            if !paths.contains(&record.change.path) {
+                paths.push(record.change.path.clone());
+            }
+        }
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let records: Vec<_> = log
+                    .tool_changes(call_id)
+                    .into_iter()
+                    .filter(|record| record.change.path == path)
+                    .collect();
+                let (first, last) = (records.first()?, records.last()?);
+                let net = RecordedChange {
+                    path: path.clone(),
+                    before: first.change.before.clone(),
+                    after: last.change.after.clone(),
+                    added: 0,
+                    removed: 0,
+                };
+                let (before, after) = load_pair(blobs.as_ref(), &net).ok()?;
+                let reverted = records.iter().all(|record| record.reverted);
+                let this = this.clone();
+                let id = call_id.to_owned();
+                let file = path.clone();
+                Some(DiffItem {
+                    display: self.display_path(&path),
+                    path,
+                    caption: format!("Changes by subagent {}", short_id(call_id)),
+                    before,
+                    after,
+                    too_large: false,
+                    status: if reverted {
+                        RevertStatus::Reverted
+                    } else {
+                        RevertStatus::Active
+                    },
+                    revert: (!self.is_busy() && !reverted && !net.before.same_as(&net.after)).then(
+                        || {
+                            Rc::new(move |window: &mut Window, cx: &mut App| {
+                                let _ = this.update(cx, |view, cx| {
+                                    view.revert_tool_call_files(&id, Some(&file), window, cx)
+                                });
+                            }) as crate::diff_view::RevertFn
+                        },
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    /// The files subagent call `call_id` changed, in order, with the lines its changes
+    /// added and removed.
+    pub(crate) fn subagent_files(&self, call_id: &str) -> Vec<TurnChangeFile> {
+        let mut files: Vec<TurnChangeFile> = Vec::new();
+        for record in self.change_log().tool_changes(call_id) {
+            let change = &record.change;
+            match files.iter_mut().find(|file| file.path == change.path) {
+                Some(file) => {
+                    file.added += change.added;
+                    file.removed += change.removed;
+                }
+                None => files.push(TurnChangeFile {
+                    path: change.path.clone(),
+                    added: change.added,
+                    removed: change.removed,
+                }),
+            }
+        }
+        files
+    }
+
+    /// Shows the files subagent call `call_id` changed in the diff view, from file `index`.
+    pub(crate) fn open_subagent_diff(
+        &mut self,
+        call_id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.subagent_diff_items(call_id, cx);
+        if !items.is_empty() {
+            cx.emit(ConversationEvent::OpenDiff {
+                index: index.min(items.len() - 1),
+                items,
+            });
+        }
     }
 
     /// Diffs of the files changed in `scope`, each offering a revert.

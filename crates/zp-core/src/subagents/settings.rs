@@ -14,9 +14,10 @@ pub enum Assignment {
 
 /// Whether the user confirms each delegation.
 ///
-/// Tasks start on their own by default: subagents only read the project, which the main
-/// agent's own read tools may do without asking, and their models are the main model or
-/// ones the user chose for a profile. Asking remains an option, and a project can require it.
+/// Tasks start on their own by default: subagents read the project, which the main agent's
+/// own read tools may do without asking, and their models are the main model or ones the
+/// user chose for a profile. Subagents with write access go through the permission mode
+/// for each change and command. Asking remains an option, and a project can require it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Approval {
@@ -35,6 +36,10 @@ pub struct Profile {
     pub description: String,
     #[serde(default)]
     pub thinking: ThinkingLevel,
+    /// Whether tasks of this profile have write access: changing files (`edit`, `write`)
+    /// and running commands (`bash`).
+    #[serde(default, alias = "edits", skip_serializing_if = "std::ops::Not::not")]
+    pub writes: bool,
 }
 
 /// Personal delegation settings. A repository can only restrict the effective policy.
@@ -47,6 +52,10 @@ pub struct SubagentSettings {
     pub assignment: Option<Assignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
+    /// Whether subagents following the main model have write access (file changes and
+    /// commands); task profiles decide this each (see [`Profile::writes`]).
+    #[serde(alias = "allowEdits", skip_serializing_if = "Option::is_none")]
+    pub allow_writes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_profile: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -93,6 +102,29 @@ impl SubagentSettings {
         self.approval.unwrap_or_default()
     }
 
+    /// Whether subagents following the main model may change files (off by default).
+    pub fn follow_main_writes(&self) -> bool {
+        self.allow_writes == Some(true)
+    }
+
+    /// Whether a task (of `profile`, in Task profiles mode) may change files.
+    pub fn writes_allowed(&self, profile: Option<&str>) -> bool {
+        match self.assignment() {
+            Assignment::FollowMainModel => self.follow_main_writes(),
+            Assignment::TaskProfiles => profile
+                .and_then(|id| self.profiles.get(id))
+                .is_some_and(|profile| profile.writes),
+        }
+    }
+
+    /// Whether any task could change files.
+    pub fn any_writes(&self) -> bool {
+        match self.assignment() {
+            Assignment::FollowMainModel => self.follow_main_writes(),
+            Assignment::TaskProfiles => self.profiles.values().any(|profile| profile.writes),
+        }
+    }
+
     pub fn max_concurrent(&self) -> usize {
         self.max_concurrent.unwrap_or(4).clamp(1, 16)
     }
@@ -126,6 +158,13 @@ impl SubagentSettings {
         }
         if project.approval == Some(Approval::Ask) {
             self.approval = Some(Approval::Ask);
+        }
+        // A project can keep subagents read-only, not give them write access.
+        if project.allow_writes == Some(false) {
+            self.allow_writes = Some(false);
+            for profile in self.profiles.values_mut() {
+                profile.writes = false;
+            }
         }
         if let Some(allowed) = &project.allowed_profiles {
             self.profiles.retain(|id, _| allowed.contains(id));
@@ -237,5 +276,45 @@ mod tests {
                 .restricted_by(Some(&project))
                 .is_enabled()
         );
+    }
+
+    #[test]
+    fn write_access_follows_the_switch_or_the_profile_and_a_project_can_forbid_it() {
+        let mut settings: SubagentSettings = serde_json::from_str(
+            r#"{
+            "enabled": true, "allowWrites": true,
+            "profiles": {"fix": {"model": "inherit", "writes": true}, "look": {"model": "inherit"}}
+        }"#,
+        )
+        .unwrap();
+        assert!(
+            settings.writes_allowed(None),
+            "follow main model uses the switch"
+        );
+        settings.allow_writes = None;
+        assert!(!settings.writes_allowed(None), "read-only by default");
+        assert!(!settings.any_writes());
+
+        settings.assignment = Some(Assignment::TaskProfiles);
+        assert!(settings.writes_allowed(Some("fix")));
+        assert!(!settings.writes_allowed(Some("look")));
+        assert!(!settings.writes_allowed(None));
+        assert!(settings.any_writes());
+
+        let project: SubagentSettings = serde_json::from_str(r#"{"allowWrites": false}"#).unwrap();
+        let restricted = settings.clone().restricted_by(Some(&project));
+        assert!(!restricted.writes_allowed(Some("fix")));
+        assert!(!restricted.any_writes());
+        // A project cannot give write access.
+        let project: SubagentSettings = serde_json::from_str(r#"{"allowWrites": true}"#).unwrap();
+        settings.assignment = None;
+        assert!(!settings.restricted_by(Some(&project)).writes_allowed(None));
+
+        // Settings saved before write access included commands still load.
+        let old: SubagentSettings = serde_json::from_str(
+            r#"{"allowEdits": true, "profiles": {"fix": {"model": "inherit", "edits": true}}}"#,
+        )
+        .unwrap();
+        assert!(old.follow_main_writes() && old.profiles["fix"].writes);
     }
 }

@@ -265,6 +265,15 @@ impl RecordedChange {
         })
     }
 
+    /// The changes recorded in tool result `details`: the `changes` list of a subagent
+    /// that edited files, or the single change of a `write` / `edit` result.
+    pub fn all_from_details(details: &Value) -> Vec<Self> {
+        match details.get("changes").and_then(Value::as_array) {
+            Some(changes) => changes.iter().filter_map(Self::from_details).collect(),
+            None => Self::from_details(details).into_iter().collect(),
+        }
+    }
+
     /// The stored form, as result `details`. Inline contents are referenced by hash, so
     /// only use this for changes created with [`RecordedChange::store`].
     pub fn to_details(&self) -> Value {

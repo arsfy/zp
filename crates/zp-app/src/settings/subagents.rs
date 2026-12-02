@@ -122,6 +122,26 @@ impl SettingsWindow {
         self.report(result, cx);
     }
 
+    /// Gives subagents following the main model write access (file changes and commands),
+    /// or not.
+    pub(crate) fn set_subagent_writes(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_subagents(cx, |settings| settings.allow_writes = Some(on));
+    }
+
+    /// Gives tasks of profile `id` write access (file changes and commands), or not.
+    pub(crate) fn set_subagent_profile_writes(
+        &mut self,
+        id: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_subagents(cx, |settings| {
+            if let Some(profile) = settings.profiles.get_mut(id) {
+                profile.writes = on;
+            }
+        });
+    }
+
     pub(crate) fn set_subagent_assignment(
         &mut self,
         assignment: Assignment,
@@ -234,10 +254,10 @@ impl SettingsWindow {
             return;
         }
         self.update_subagents(cx, |settings| {
-            let thinking = settings
-                .profiles
-                .get(&id)
-                .map_or(ThinkingLevel::Low, |profile| profile.thinking);
+            let existing = settings.profiles.get(&id);
+            let thinking = existing.map_or(ThinkingLevel::Low, |profile| profile.thinking);
+            // New profiles are read-only; write access is given in the profile's card.
+            let writes = existing.is_some_and(|profile| profile.writes);
             if settings.default_profile.is_none() {
                 settings.default_profile = Some(id.clone());
             }
@@ -247,6 +267,7 @@ impl SettingsWindow {
                     model,
                     description,
                     thinking,
+                    writes,
                 },
             );
         });
@@ -312,10 +333,12 @@ impl SettingsWindow {
                     .text_size(px(12.))
                     .text_color(colors.text_muted)
                     .child(
-                        "The agent can hand read-only research to subagents that work in \
-                         parallel. A subagent can read any file in the project and sends what \
-                         it reads to its model. Changes apply to the next run; a trusted \
-                         project can restrict them in .zp/settings.json.",
+                        "The agent can hand tasks to subagents that work in parallel. A \
+                         subagent can read any file in the project and sends what it reads to \
+                         its model; subagents are read-only unless you give them write access \
+                         below. \
+                         Changes apply to the next run; a trusted project can restrict them in \
+                         .zp/settings.json.",
                     ),
             );
         if !enabled {
@@ -356,6 +379,35 @@ impl SettingsWindow {
                 )
             }),
         )
+        .when(
+            settings.assignment() == Assignment::FollowMainModel,
+            |page| {
+                let on = settings.follow_main_writes();
+                page.child(section(
+                    "Write access",
+                    "Whether subagents may change files (edit, write) and run commands (bash). \
+                     The permission mode applies to each change and command, as for the main \
+                     agent; file changes are shown, recorded and revertible. Commands can read \
+                     any file, credentials included, and their output goes to the subagent's \
+                     model.",
+                    cx,
+                ))
+                .child(
+                    div().flex().child(
+                        crate::ui::checkbox(
+                            "subagent-writes",
+                            "Allow subagents to edit files and run commands",
+                            on,
+                            cx,
+                        )
+                        .debug_selector(|| "subagent-writes".into())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.set_subagent_writes(!on, cx)),
+                        ),
+                    ),
+                )
+            },
+        )
         .when(settings.assignment() == Assignment::TaskProfiles, |page| {
             page.child(self.render_subagent_profiles(&settings, cx))
         })
@@ -370,8 +422,8 @@ impl SettingsWindow {
                     Approval::Allowlisted,
                     "allowlisted-subagents",
                     "Start automatically",
-                    "Subagents only read the project, with the main model or a profile's \
-                     model, within the limits below.",
+                    "Tasks run with the main model or a profile's model, within the limits \
+                     below.",
                 ),
                 (
                     Approval::Ask,
@@ -501,7 +553,9 @@ impl SettingsWindow {
             .child(section(
                 "Profiles",
                 "The models that may receive delegated tasks and the files subagents read. \
-                 The main agent picks a profile by its purpose.",
+                 The main agent picks a profile by its purpose. Each profile is read-only \
+                 unless it has write access: editing files and running commands, each under \
+                 the permission mode.",
                 cx,
             ))
             .when(settings.profiles.is_empty(), |list| {
@@ -582,6 +636,8 @@ impl SettingsWindow {
         let default_id = id.to_owned();
         let remove_id = id.to_owned();
         let thinking_id = id.to_owned();
+        let writes_id = id.to_owned();
+        let writes = profile.writes;
         let level_options = levels.clone();
         div()
             .id(gpui::SharedString::from(format!("subagent-profile-{id}")))
@@ -605,7 +661,21 @@ impl SettingsWindow {
                                 .text_color(colors.text_muted)
                                 .child("default"),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(if writes {
+                                colors.warning
+                            } else {
+                                colors.text_muted
+                            })
+                            .child(if writes {
+                                "can edit & run commands"
+                            } else {
+                                "read-only"
+                            }),
+                    ),
             )
             .when(!profile.description.is_empty(), |card| {
                 card.child(profile.description.clone())
@@ -691,6 +761,21 @@ impl SettingsWindow {
                                 })
                             }),
                         ),
+                    )
+                    .child(
+                        crate::ui::checkbox(
+                            "subagent-profile-writes",
+                            "Can edit files and run commands",
+                            writes,
+                            cx,
+                        )
+                        .debug_selector({
+                            let id = id.to_owned();
+                            move || format!("subagent-profile-writes-{id}")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_subagent_profile_writes(&writes_id, !writes, cx)
+                        })),
                     ),
             )
             .into_any_element()

@@ -336,6 +336,7 @@ pub fn run(out: PathBuf) {
     tabs_and_history(&mut cx, &data_dir_of(&data), &root, &out);
     split_panes(&mut cx, &root, &out);
     changes(&mut cx, &faux, &out);
+    subagent_edits(&mut cx, &faux, &out);
     approvals(&mut cx, &faux, &out);
     settings_pages(&mut cx, &out);
     advanced(&mut cx, &faux, &data_dir_of(&data), &out);
@@ -1369,6 +1370,92 @@ fn changes(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std::path::
         .unwrap();
 }
 
+/// A subagent with write access: it edits, runs a command, and its card lists the files
+/// it changed.
+fn subagent_edits(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std::path::Path) {
+    use zp_core::subagents::SubagentSettings;
+    let project = tempfile::tempdir().unwrap();
+    let root = zp_core::project::normalize_project_path(project.path()).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n",
+    )
+    .unwrap();
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            settings.subagents = Some(SubagentSettings {
+                enabled: Some(true),
+                allow_writes: Some(true),
+                ..SubagentSettings::default()
+            });
+        })
+        .unwrap();
+    });
+    // Following the main model, the parent and the child share the scripted provider.
+    faux.push(FauxResponse::tool_call(
+        "subagent",
+        json!({"task": "Fix add() and cover it with a test"}),
+    ));
+    faux.push(FauxResponse::blocks(vec![
+        FauxBlock::ToolCall {
+            name: "edit".into(),
+            arguments: json!({"path": "src/lib.rs", "edits": [{"oldText": "a - b", "newText": "a + b"}]}),
+        },
+        FauxBlock::ToolCall {
+            name: "write".into(),
+            arguments: json!({"path": "tests/add.rs", "content": "#[test]\nfn adds() {\n    assert_eq!(calc::add(2, 3), 5);\n}\n"}),
+        },
+        FauxBlock::ToolCall {
+            name: "bash".into(),
+            arguments: json!({"command": "ls tests"}),
+        },
+    ]));
+    faux.push(FauxResponse::text(
+        "Fixed `add()` in src/lib.rs (it subtracted) and added tests/add.rs.",
+    ));
+    faux.push(FauxResponse::text(
+        "The subagent fixed add() and added a test.",
+    ));
+    let window = cx
+        .open_offscreen_window(size(px(1280.), px(820.)), |window, cx| {
+            cx.new(|cx| ProjectWindow::new(root.clone(), window, cx))
+        })
+        .unwrap();
+    let any = window.into();
+    pump(cx, Duration::from_millis(200));
+    cx.simulate_input(any, "add() is wrong, delegate a fix");
+    pump(cx, Duration::from_millis(50));
+    cx.dispatch_action(any, SendMessage);
+    pump(cx, Duration::from_millis(3000));
+    // Open the finished card to show the files it changed.
+    cx.update_window(any, |_, window, cx| {
+        let view = window.root::<ProjectWindow>().flatten().unwrap();
+        let conversation = view.read(cx).active_conversation().unwrap().clone();
+        conversation.update(cx, |c, cx| {
+            let call = c
+                .transcript()
+                .assistant(1)
+                .unwrap()
+                .tool_calls()
+                .next()
+                .unwrap()
+                .id
+                .clone();
+            c.toggle_tool(&call, 1, false, cx);
+        });
+    })
+    .unwrap();
+    pump(cx, Duration::from_millis(300));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("14b-subagent-write-access.png"))
+        .unwrap();
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
+    });
+}
+
 /// M8: approval cards for a destructive command and a file change, and the permission
 /// mode picker.
 fn approvals(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std::path::Path) {
@@ -1472,6 +1559,62 @@ fn transcript_display_settings(cx: &mut VisualTestAppContext, out: &std::path::P
     }
 }
 
+/// The Subagents page with write access: task profiles with or without it, and
+/// the switch for subagents following the main model.
+fn subagent_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
+    use crate::settings::{Page, SettingsWindow};
+    use zp_core::subagents::{Assignment, Profile, SubagentSettings};
+    let profile = |description: &str, writes: bool| Profile {
+        model: "inherit".into(),
+        description: description.into(),
+        thinking: zp_ai::ThinkingLevel::Low,
+        writes,
+    };
+    for (assignment, name) in [
+        (
+            Assignment::TaskProfiles,
+            "23b-settings-subagent-profiles.png",
+        ),
+        (
+            Assignment::FollowMainModel,
+            "23c-settings-subagent-write-access.png",
+        ),
+    ] {
+        cx.update(|cx| {
+            crate::store::AppSettings::update(cx, |settings| {
+                let mut subagents = SubagentSettings {
+                    enabled: Some(true),
+                    assignment: Some(assignment),
+                    allow_writes: Some(true),
+                    default_profile: Some("explore".into()),
+                    ..SubagentSettings::default()
+                };
+                subagents
+                    .profiles
+                    .insert("explore".into(), profile("Locate code and tests", false));
+                subagents
+                    .profiles
+                    .insert("fix".into(), profile("Make focused fixes", true));
+                settings.subagents = Some(subagents);
+            })
+            .unwrap();
+        });
+        let window = cx
+            .open_offscreen_window(size(px(980.), px(1100.)), |window, cx| {
+                cx.new(|cx| SettingsWindow::new_on(Page::Subagents, window, cx))
+            })
+            .unwrap();
+        pump(cx, Duration::from_millis(150));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join(name))
+            .unwrap();
+    }
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
+    });
+}
+
 /// M9: every settings page, with a few real providers registered.
 fn settings_pages(cx: &mut VisualTestAppContext, out: &std::path::Path) {
     use crate::settings::{Page, SettingsWindow};
@@ -1500,6 +1643,7 @@ fn settings_pages(cx: &mut VisualTestAppContext, out: &std::path::Path) {
             &crate::store::AppSettings::get(cx).providers,
         );
     });
+    subagent_settings(cx, out);
     for (index, page) in Page::ALL.into_iter().enumerate() {
         let window = cx
             .open_offscreen_window(size(px(980.), px(700.)), |window, cx| {

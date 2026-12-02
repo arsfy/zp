@@ -270,14 +270,21 @@ impl ChangeLog {
                         log.groups[index].response_entry_id = Some(entry.id.clone());
                     }
                 }
-                AgentMessage::Llm(Message::ToolResult(result)) if !result.is_error => {
-                    let Some(change) = result
-                        .details
-                        .as_ref()
-                        .and_then(RecordedChange::from_details)
-                    else {
-                        continue;
+                AgentMessage::Llm(Message::ToolResult(result)) => {
+                    // A failed `write` / `edit` changed nothing; a subagent that failed
+                    // after editing lists the changes it made.
+                    let changes = match &result.details {
+                        Some(details) if details.get("changes").is_some() => {
+                            RecordedChange::all_from_details(details)
+                        }
+                        Some(details) if !result.is_error => {
+                            RecordedChange::from_details(details).into_iter().collect()
+                        }
+                        _ => Vec::new(),
                     };
+                    if changes.is_empty() {
+                        continue;
+                    }
                     if log.groups.is_empty() {
                         log.groups.push(ChangeGroup {
                             kind: GroupKind::Turn {
@@ -291,13 +298,15 @@ impl ChangeLog {
                         });
                     }
                     let group = log.groups.last_mut().expect("a group exists");
-                    group.changes.push(ChangeRecord {
-                        entry_id: entry.id.clone(),
-                        tool_call_id: Some(result.tool_call_id.clone()),
-                        change,
-                        reverted: false,
-                        reverts: Vec::new(),
-                    });
+                    group
+                        .changes
+                        .extend(changes.into_iter().map(|change| ChangeRecord {
+                            entry_id: entry.id.clone(),
+                            tool_call_id: Some(result.tool_call_id.clone()),
+                            change,
+                            reverted: false,
+                            reverts: Vec::new(),
+                        }));
                 }
                 AgentMessage::Custom(custom) if custom.custom_type == FILE_RESTORE_TYPE => {
                     let details = match custom
@@ -479,10 +488,44 @@ impl ChangeLog {
         }
     }
 
+    /// Whether every change of tool call `call_id` was reverted (a subagent can make
+    /// several).
     pub fn tool_reverted(&self, call_id: &str) -> bool {
+        let mut records = self
+            .records(Scope::Session)
+            .filter(|record| record.tool_call_id.as_deref() == Some(call_id))
+            .peekable();
+        records.peek().is_some() && records.all(|record| record.reverted)
+    }
+
+    /// The changes of tool call `call_id`, in order.
+    pub fn tool_changes(&self, call_id: &str) -> Vec<&ChangeRecord> {
         self.records(Scope::Session)
-            .find(|record| record.tool_call_id.as_deref() == Some(call_id))
-            .is_some_and(|record| record.reverted)
+            .filter(|record| record.tool_call_id.as_deref() == Some(call_id))
+            .collect()
+    }
+
+    /// What reverting tool call `call_id` restores: each file it changed and has not been
+    /// reverted, from its last version back to the one before the call's first change.
+    pub fn tool_revert_targets(&self, call_id: &str) -> Vec<FileTarget> {
+        let mut targets: Vec<FileTarget> = Vec::new();
+        for record in self
+            .tool_changes(call_id)
+            .into_iter()
+            .filter(|record| !record.reverted)
+        {
+            let change = &record.change;
+            match targets.iter_mut().find(|target| target.path == change.path) {
+                Some(target) => target.expected = change.after.clone(),
+                None => targets.push(FileTarget {
+                    path: change.path.clone(),
+                    expected: change.after.clone(),
+                    target: change.before.clone(),
+                }),
+            }
+        }
+        targets.retain(|target| !target.expected.same_as(&target.target));
+        targets
     }
 
     /// Whether no file was changed.
@@ -686,6 +729,49 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_subagent_result_records_each_change_also_when_it_failed() {
+        let store = BlobStore::in_memory();
+        let mut session = Session::in_memory(Path::new("/p"));
+        session
+            .append_message(AgentMessage::user("delegate"))
+            .unwrap();
+        let call = ToolCall {
+            id: "sub".into(),
+            name: crate::subagents::TOOL_NAME.into(),
+            arguments: Value::Null,
+        };
+        let changes: Vec<Value> = [
+            ("/p/a", Some("one"), "two"),
+            ("/p/b", None, "new"),
+            ("/p/a", Some("two"), "three"),
+        ]
+        .into_iter()
+        .map(|(path, before, after)| {
+            RecordedChange::store(&store, path, before, Some(after))
+                .unwrap()
+                .to_details()
+        })
+        .collect();
+        let mut result = ToolResultMessage::text(&call, "timed out", true);
+        result.details = Some(serde_json::json!({ "subagent": {}, "changes": changes }));
+        session
+            .append_message(AgentMessage::Llm(Message::ToolResult(result)))
+            .unwrap();
+        let log = ChangeLog::from_path(&session.branch_path(None));
+        assert_eq!(log.tool_changes("sub").len(), 3);
+        assert_eq!(log.files(Scope::Session).len(), 2);
+        assert!(!log.tool_reverted("sub"));
+        // One target per file: from its last version back to before the first change.
+        assert_eq!(
+            texts(&store, &log.tool_revert_targets("sub")),
+            [
+                ("/p/a".into(), Some("three".into()), Some("one".into())),
+                ("/p/b".into(), Some("new".into()), None),
+            ]
+        );
     }
 
     #[test]

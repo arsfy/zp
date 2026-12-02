@@ -83,6 +83,7 @@ fn subagent_assignment_modes_can_be_switched_in_settings(cx: &mut TestAppContext
                     model: child.model().qualified_id(),
                     description: "Find code".into(),
                     thinking: ThinkingLevel::Low,
+                    writes: false,
                 },
             );
         })
@@ -93,6 +94,12 @@ fn subagent_assignment_modes_can_be_switched_in_settings(cx: &mut TestAppContext
         saved(&data).subagents.unwrap().assignment(),
         Assignment::TaskProfiles
     );
+    // Each profile is read-only until its card lets it edit.
+    assert!(!saved(&data).subagents.unwrap().profiles["explore"].writes);
+    click("subagent-profile-writes-explore", cx);
+    assert!(saved(&data).subagents.unwrap().profiles["explore"].writes);
+    click("subagent-profile-writes-explore", cx);
+    assert!(!saved(&data).subagents.unwrap().profiles["explore"].writes);
     faux.push(FauxResponse::tool_call(
         "subagent",
         serde_json::json!({"task": "Find code"}),
@@ -130,6 +137,12 @@ fn subagent_assignment_modes_can_be_switched_in_settings(cx: &mut TestAppContext
         saved(&data).subagents.unwrap().assignment(),
         Assignment::FollowMainModel
     );
+    // Following the main model, one switch lets subagents edit.
+    assert!(!saved(&data).subagents.unwrap().follow_main_writes());
+    click("subagent-writes", cx);
+    assert!(saved(&data).subagents.unwrap().follow_main_writes());
+    click("subagent-writes", cx);
+    assert!(!saved(&data).subagents.unwrap().follow_main_writes());
     assert!(
         saved(&data)
             .subagents
@@ -1216,6 +1229,7 @@ fn subagent_limits_apply_as_typed_and_profiles_keep_their_model_when_edited(
                     model: "gone/model".into(),
                     description: "Find code".into(),
                     thinking: ThinkingLevel::Low,
+                    writes: false,
                 },
             );
         })

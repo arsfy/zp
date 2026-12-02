@@ -952,7 +952,7 @@ impl ConversationView {
         tree::flatten(&session.tree(), &active, session.leaf_id())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "visual-tests"))]
     pub fn transcript(&self) -> &Transcript {
         &self.transcript
     }

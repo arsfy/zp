@@ -544,6 +544,7 @@ impl CodingSession {
                 models.clone(),
                 subagents,
                 permissions.clone(),
+                blobs.clone(),
             ))
         });
         let tools = tools.unwrap_or_else(|| zp_tools::coding_tools(&cwd));
@@ -804,6 +805,7 @@ impl CodingSession {
                 self.models.clone(),
                 settings,
                 self.permissions.clone(),
+                self.blobs.clone(),
             ))
         });
         self.apply_tools(&inputs);

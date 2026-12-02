@@ -24,7 +24,7 @@
 
 目前已支援：
 
-- **Agent 與工具**：極簡內置工具集（`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`todo`）、互動式提問 `ask`、並行唯讀子代理 `subagent` 以及 `/plan` 規劃模式。
+- **Agent 與工具**：極簡內置工具集（`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`todo`）、互動式提問 `ask`、並行子代理 `subagent`（預設唯讀，可按需授予寫入權限：編輯檔案與執行命令） 以及 `/plan` 規劃模式。
 - **權限與自動審查**：四級權限模式，結合靜態 Shell 語法分類、工作階段私有暫存目錄，以及基於 LLM 或 TypeSafe Jev 的指令自動安全審查。
 - **工作階段與檢查點**：可分支的樹狀工作階段、執行中訊息佇列（支援 `Edit` / `Withdraw` / `Interrupt & Send`）、自動上下文壓縮，以及按輪次的檔案快照與回滾。
 - **專案 GUI、Git 與終端機**：基於 GPUI 的原生介面，支援 `@file` 補全、串流預覽與語法高亮 Diff、內置終端機模擬器，以及支援 AI 生成提交訊息的 Git 面板。
