@@ -43,9 +43,41 @@ pub fn describe_call(tool: &str, args: &Value, max_chars: usize) -> String {
             .unwrap_or_default()
             .to_owned(),
         "subagent" => field("task").to_owned(),
-        _ => args.to_string(),
+        _ => other_tool(args),
     };
     shorten(&summary, max_chars)
+}
+
+/// A tool ZP does not know (another harness's, an MCP server's): its command, path or
+/// query when it names one, else its arguments as JSON.
+fn other_tool(args: &Value) -> String {
+    let field = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| args.get(*name).and_then(Value::as_str))
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(command) = field(&["CommandLine", "commandLine", "command", "Command"]) {
+        return format!("$ {command}");
+    }
+    let target = field(&[
+        "Path",
+        "path",
+        "AbsolutePath",
+        "TargetFile",
+        "File",
+        "file",
+        "SearchPath",
+        "DirectoryPath",
+        "Url",
+        "url",
+    ]);
+    let query = field(&["Query", "query", "Pattern", "pattern", "SearchQuery"]);
+    match (query, target) {
+        (Some(query), Some(target)) => format!("{query} in {target}"),
+        (Some(text), None) | (None, Some(text)) => text.to_owned(),
+        (None, None) => args.to_string(),
+    }
 }
 
 /// First line of `text`, cut to `max_chars` characters with `…` when shortened.
@@ -80,6 +112,23 @@ mod tests {
         );
         assert_eq!(describe_call("edit", &json!({"path": "x"}), 80), "x");
         assert_eq!(describe_call("other", &json!({"a": 1}), 80), "{\"a\":1}");
+        // Other harnesses' tools: their command, path or query.
+        assert_eq!(
+            describe_call("run_command", &json!({"CommandLine": "ls -la"}), 80),
+            "$ ls -la"
+        );
+        assert_eq!(
+            describe_call("read_file", &json!({"Path": "/p/a.txt"}), 80),
+            "/p/a.txt"
+        );
+        assert_eq!(
+            describe_call(
+                "grep_search",
+                &json!({"Query": "fn main", "SearchPath": "src"}),
+                80
+            ),
+            "fn main in src"
+        );
         assert_eq!(
             describe_call("bash", &json!({"command": "abcdef"}), 4),
             "$ ab…"

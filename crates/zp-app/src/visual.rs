@@ -1500,6 +1500,7 @@ fn parallel_subagents(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &
                         description: String::new(),
                         thinking: zp_ai::ThinkingLevel::Low,
                         writes: false,
+                        harness: None,
                     },
                 );
             }
@@ -1722,6 +1723,7 @@ fn subagent_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
         description: description.into(),
         thinking: zp_ai::ThinkingLevel::Low,
         writes,
+        harness: None,
     };
     for (assignment, name) in [
         (
@@ -1768,6 +1770,108 @@ fn subagent_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
     });
 }
 
+/// The Third Harness page with agy set up, its Add Harness dialog, and agy's models in
+/// a subagent profile's model picker.
+fn third_harness_settings(cx: &mut VisualTestAppContext, out: &std::path::Path) {
+    use crate::settings::{Page, SettingsWindow};
+    use zp_core::subagents::agy::{AgyModel, AgySettings, AgyWriteMode};
+    use zp_core::subagents::{Assignment, Harness, Profile, SubagentSettings};
+    let models = [
+        ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+        ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+        ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+    ]
+    .map(|(id, name)| AgyModel {
+        id: id.into(),
+        name: name.into(),
+    })
+    .to_vec();
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            settings.harnesses.agy = Some(AgySettings {
+                enabled: Some(true),
+                write_mode: Some(AgyWriteMode::AcceptEdits),
+                models,
+                models_listed_at: Some(zp_ai::now_ms() - 5 * 60 * 1000),
+                ..AgySettings::default()
+            });
+            let mut subagents = SubagentSettings {
+                enabled: Some(true),
+                assignment: Some(Assignment::TaskProfiles),
+                default_profile: Some("explore".into()),
+                ..SubagentSettings::default()
+            };
+            subagents.profiles.insert(
+                "explore".into(),
+                Profile {
+                    model: "inherit".into(),
+                    description: "Locate code and tests".into(),
+                    thinking: zp_ai::ThinkingLevel::Low,
+                    writes: false,
+                    harness: None,
+                },
+            );
+            subagents.profiles.insert(
+                "gemini".into(),
+                Profile {
+                    model: "gemini-4-neon-high".into(),
+                    description: "Second opinion on a plan or change".into(),
+                    thinking: zp_ai::ThinkingLevel::Low,
+                    writes: false,
+                    harness: Some(Harness::Agy),
+                },
+            );
+            settings.subagents = Some(subagents);
+        })
+        .unwrap();
+    });
+    let window = cx
+        .open_offscreen_window(size(px(980.), px(760.)), |window, cx| {
+            cx.new(|cx| SettingsWindow::new_on(Page::ThirdHarness, window, cx))
+        })
+        .unwrap();
+    window
+        .update(cx, |view, _, cx| view.show_agy_version("1.5.22", cx))
+        .unwrap();
+    let shot = |cx: &mut VisualTestAppContext, name: &str| {
+        pump(cx, Duration::from_millis(150));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join(name))
+            .unwrap();
+    };
+    shot(cx, "23d-settings-third-harness.png");
+    window
+        .update(cx, |view, _, cx| view.open_harness_dialog(cx))
+        .unwrap();
+    shot(cx, "23e-settings-add-harness.png");
+    window
+        .update(cx, |view, window, cx| {
+            view.close_harness_dialog(cx);
+            view.open_agy_form(window, cx);
+        })
+        .unwrap();
+    shot(cx, "23f-settings-agy-form.png");
+    // The Subagents page: an agy profile, and agy's models in the model picker.
+    window
+        .update(cx, |view, window, cx| {
+            view.close_harness_dialog(cx);
+            view.set_page(Page::Subagents, cx);
+            view.open_subagent_model_picker_for("gemini", window, cx);
+        })
+        .unwrap();
+    shot(cx, "23g-settings-subagent-model-external.png");
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            settings.subagents = None;
+            settings.harnesses = Default::default();
+        })
+        .unwrap();
+    });
+}
+
 /// M9: every settings page, with a few real providers registered.
 fn settings_pages(cx: &mut VisualTestAppContext, out: &std::path::Path) {
     use crate::settings::{Page, SettingsWindow};
@@ -1797,6 +1901,7 @@ fn settings_pages(cx: &mut VisualTestAppContext, out: &std::path::Path) {
         );
     });
     subagent_settings(cx, out);
+    third_harness_settings(cx, out);
     for (index, page) in Page::ALL.into_iter().enumerate() {
         let window = cx
             .open_offscreen_window(size(px(980.), px(700.)), |window, cx| {

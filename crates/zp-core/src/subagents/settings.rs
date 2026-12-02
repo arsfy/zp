@@ -26,11 +26,60 @@ pub enum Approval {
     Allowlisted,
 }
 
+/// Another agent harness a profile's tasks run on instead of ZP's own subagent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Harness {
+    /// The agy CLI (`agy -p … --output-format stream-json`).
+    Agy,
+}
+
+impl Harness {
+    pub const ALL: [Self; 1] = [Self::Agy];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Agy => "agy",
+        }
+    }
+
+    /// What the harness is, in a few words.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Agy => "Antigravity CLI",
+        }
+    }
+
+    /// How a model picker names this harness's `model`: `agy:<model>`.
+    pub fn spec(self, model: &str) -> String {
+        format!("{}:{model}", self.label())
+    }
+
+    /// The harness and model of a picker spec made by [`Self::spec`].
+    pub fn parse_spec(spec: &str) -> Option<(Self, &str)> {
+        let (label, model) = spec.split_once(':')?;
+        let harness = Self::ALL
+            .into_iter()
+            .find(|harness| harness.label() == label)?;
+        (!model.is_empty()).then_some((harness, model))
+    }
+}
+
+impl Profile {
+    /// The profile's model as a picker spec: `agy:<model>` on a harness.
+    pub fn spec(&self) -> String {
+        match self.harness {
+            Some(harness) => harness.spec(&self.model),
+            None => self.model.clone(),
+        }
+    }
+}
+
 /// A task role and the model approved for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
-    /// A qualified provider/model ID, or `inherit`.
+    /// A qualified provider/model ID, or `inherit`; with a harness, the harness's model ID.
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -40,6 +89,9 @@ pub struct Profile {
     /// and running commands (`bash`).
     #[serde(default, alias = "edits", skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,
+    /// The harness the profile's tasks run on; ZP's own subagent when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
 }
 
 /// Personal delegation settings. A repository can only restrict the effective policy.
@@ -76,6 +128,10 @@ pub struct SubagentSettings {
     /// Output tokens per model request of a child; unset uses the model's own limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    /// How to run the agy CLI, from the personal harness settings (never a project's);
+    /// `None` when agy is off, which hides profiles that run on it.
+    #[serde(skip)]
+    pub agy: Option<super::agy::AgyConfig>,
 }
 
 impl SubagentSettings {
@@ -91,7 +147,21 @@ impl SubagentSettings {
     /// Whether delegation can run: enabled, and with a model to send tasks to.
     pub fn is_usable(&self) -> bool {
         self.is_enabled()
-            && (self.assignment() == Assignment::FollowMainModel || !self.profiles.is_empty())
+            && (self.assignment() == Assignment::FollowMainModel
+                || self.offered_profiles().next().is_some())
+    }
+
+    /// The profiles the main agent can choose (in Task profiles mode): those on a
+    /// harness that is not set up are left out.
+    pub fn offered_profiles(&self) -> impl Iterator<Item = (&String, &Profile)> {
+        let profiles = self.assignment() == Assignment::TaskProfiles;
+        self.profiles.iter().filter(move |(_, profile)| {
+            profiles
+                && match profile.harness {
+                    Some(Harness::Agy) => self.agy.is_some(),
+                    None => true,
+                }
+        })
     }
 
     pub fn assignment(&self) -> Assignment {
@@ -119,10 +189,8 @@ impl SubagentSettings {
 
     /// Whether any task could change files.
     pub fn any_writes(&self) -> bool {
-        match self.assignment() {
-            Assignment::FollowMainModel => self.follow_main_writes(),
-            Assignment::TaskProfiles => self.profiles.values().any(|profile| profile.writes),
-        }
+        (self.assignment() == Assignment::FollowMainModel && self.follow_main_writes())
+            || self.offered_profiles().any(|(_, profile)| profile.writes)
     }
 
     pub fn max_concurrent(&self) -> usize {

@@ -784,6 +784,7 @@ fn parallel_subagents_show_as_cards_and_open_their_runs_in_side_tabs(cx: &mut Te
                 description: String::new(),
                 thinking: zp_ai::ThinkingLevel::Low,
                 writes: false,
+                harness: None,
             };
             let mut subagents = SubagentSettings {
                 enabled: Some(true),

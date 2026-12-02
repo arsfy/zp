@@ -198,6 +198,26 @@ pub struct CustomProvider {
     pub models: Vec<String>,
 }
 
+/// Other agent harnesses that subagents can run on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HarnessSettings {
+    /// The agy CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agy: Option<crate::subagents::agy::AgySettings>,
+}
+
+impl HarnessSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// How subagents run agy, when it is on.
+    pub fn agy_config(&self) -> Option<crate::subagents::agy::AgyConfig> {
+        self.agy.as_ref().and_then(|agy| agy.config())
+    }
+}
+
 /// The contents of a `settings.json`. Unknown keys are kept when saving.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -227,6 +247,9 @@ pub struct Settings {
     /// Optional read-only delegation and model assignments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<crate::subagents::SubagentSettings>,
+    /// Other agent harnesses subagents can run on (personal settings only).
+    #[serde(skip_serializing_if = "HarnessSettings::is_default")]
+    pub harnesses: HarnessSettings,
     /// System notifications for background conversations (default on).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
@@ -300,12 +323,15 @@ pub struct ProjectSettings {
 impl ProjectSettings {
     /// The delegation policy: personal settings, restricted by the project's.
     pub fn subagents(&self) -> crate::subagents::SubagentSettings {
-        crate::subagents::SubagentSettings::effective(
+        let mut settings = crate::subagents::SubagentSettings::effective(
             self.global.subagents.as_ref(),
             self.project
                 .as_ref()
                 .and_then(|project| project.subagents.as_ref()),
-        )
+        );
+        // Only the personal settings choose the harness programs.
+        settings.agy = self.global.harnesses.agy_config();
+        settings
     }
 
     /// Loads the global settings from `data_dir` and, if `trusted`, the project's.

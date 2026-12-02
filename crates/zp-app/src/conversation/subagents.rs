@@ -254,7 +254,7 @@ impl ConversationView {
         let revertible = changed && !reverted && !log.tool_revert_targets(&call.id).is_empty();
         let files = self.subagent_files(&call.id);
         let model = report.as_ref().map(|report| {
-            let model = crate::ui::model_display_name(&report.model).to_owned();
+            let model = model_label(&report.model, false);
             if report.writes {
                 format!("{model} · can edit & run")
             } else {
@@ -651,8 +651,8 @@ impl ConversationView {
         let report = self.subagent_report(call_id);
         let model = report.as_ref().map(|report| {
             let model = match &report.profile {
-                Some(profile) => format!("{profile} · {}", report.model),
-                None => report.model.clone(),
+                Some(profile) => format!("{profile} · {}", model_label(&report.model, true)),
+                None => model_label(&report.model, true),
             };
             if report.writes {
                 format!("{model} · can edit files and run commands")
@@ -1048,6 +1048,15 @@ impl ConversationView {
             )
             .children(body)
             .into_any_element()
+    }
+}
+
+/// A run's model as shown: another harness's marked as external (`agy/<model>`).
+fn model_label(model: &str, full: bool) -> String {
+    match model.strip_prefix("agy/") {
+        Some(model) => format!("{model} (agy · external)"),
+        None if full => model.to_owned(),
+        None => crate::ui::model_display_name(model).to_owned(),
     }
 }
 

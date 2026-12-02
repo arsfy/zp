@@ -120,12 +120,15 @@ pub fn project_subagents(root: &Path, cx: &App) -> zp_core::subagents::SubagentS
             root,
         ))
     });
-    zp_core::subagents::SubagentSettings::effective(
+    let mut settings = zp_core::subagents::SubagentSettings::effective(
         crate::store::AppSettings::get(cx).subagents.as_ref(),
         project
             .as_ref()
             .and_then(|settings| settings.subagents.as_ref()),
-    )
+    );
+    // Only the personal settings choose the harness programs.
+    settings.agy = crate::store::AppSettings::get(cx).harnesses.agy_config();
+    settings
 }
 
 /// The permission policy of the project at `root`: the mode chosen for it in the app,

@@ -84,6 +84,7 @@ fn subagent_assignment_modes_can_be_switched_in_settings(cx: &mut TestAppContext
                     description: "Find code".into(),
                     thinking: ThinkingLevel::Low,
                     writes: false,
+                    harness: None,
                 },
             );
         })
@@ -1230,6 +1231,7 @@ fn subagent_limits_apply_as_typed_and_profiles_keep_their_model_when_edited(
                     description: "Find code".into(),
                     thinking: ThinkingLevel::Low,
                     writes: false,
+                    harness: None,
                 },
             );
         })
@@ -1552,4 +1554,146 @@ fn panel_sides_are_saved_and_dock_the_panels(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(layout.sidebar_width, 300.0);
     assert_eq!(layout.right_panel_width, 360.0);
+}
+
+/// Third Harness: agy is added like a provider; its models are then offered, marked
+/// external, when choosing a subagent profile's model.
+#[cfg(unix)]
+#[gpui::test]
+fn agy_is_added_in_third_harness_and_its_models_chosen_for_profiles(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use zp_core::subagents::agy::AgyWriteMode;
+    use zp_core::subagents::{Assignment, Harness};
+
+    let faux = FauxProvider::default();
+    let data = setup_models(cx, &[&faux], false);
+    // A stand-in for agy: its version and two models.
+    let bin = tempfile::tempdir().unwrap();
+    let agy = bin.path().join("agy");
+    std::fs::write(
+        &agy,
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.5.22 ;;\nmodels) printf 'Fetching available models...\\ngemini-4-neon-high\\tGemini 4 Neon (High)\\nclaude-sonnet-5-5-low\\tClaude Sonnet 5.5 (Low)\\n' ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let window = settings_window(Page::ThirdHarness, cx);
+    let click = |selector: &'static str, cx: &mut TestAppContext| {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is visible"));
+        visual.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    let visible = |selector: &'static str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds(selector)
+            .is_some()
+    };
+    assert!(!visible("harness-agy", cx), "none set up yet");
+
+    // Add Harness… → agy → its program and write access → Add.
+    click("add-harness", cx);
+    click("choose-agy", cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.agy_command_field()
+                .unwrap()
+                .update(cx, |field, cx| field.emplace(agy.to_str().unwrap(), cx))
+        })
+        .unwrap();
+    click("agy-write-mode-2", cx);
+    click("agy-sandbox", cx);
+    click("save-agy", cx);
+    assert!(
+        !window
+            .update(cx, |view, _, _| view.harness_dialog_open())
+            .unwrap()
+    );
+    let settings = saved(&data).harnesses.agy.unwrap();
+    assert!(settings.is_enabled());
+    assert_eq!(settings.command(), agy.to_str().unwrap());
+    assert_eq!(settings.write_mode, Some(AgyWriteMode::SkipPermissions));
+    assert_eq!(settings.sandbox, Some(true));
+    // Adding it checks it and keeps its models.
+    wait_until(cx, |_| {
+        saved(&data).harnesses.agy.unwrap().models.len() == 2
+    });
+    assert_eq!(
+        window
+            .update(cx, |view, _, _| view.agy_check().cloned())
+            .unwrap(),
+        Some(Ok("1.5.22".to_owned()))
+    );
+    assert!(visible("harness-agy", cx));
+
+    // On the Subagents page, the profile's model picker offers agy's models.
+    cx.update(|cx| {
+        AppSettings::update(cx, |settings| {
+            let subagents = settings.subagents.get_or_insert_default();
+            subagents.enabled = Some(true);
+            subagents.assignment = Some(Assignment::TaskProfiles);
+        })
+        .unwrap()
+    });
+    window
+        .update(cx, |view, window, cx| {
+            view.set_page(Page::Subagents, cx);
+            let fields = view.subagent_fields();
+            fields[0].update(cx, |field, cx| field.emplace("gem", cx));
+            fields[1].update(cx, |field, cx| field.emplace("Second opinion", cx));
+            view.submit_subagent_profile(None, window, cx);
+        })
+        .unwrap();
+    let picker = window
+        .update(cx, |view, _, _| view.review_model_picker())
+        .unwrap()
+        .expect("the model picker opens");
+    picker.update(cx, |picker, cx| picker.filter_by("neon", cx));
+    let listed = picker.read_with(cx, |picker, cx| picker.listed(cx));
+    assert_eq!(listed, ["agy:gemini-4-neon-high"]);
+    picker.update(cx, |picker, cx| picker.filter_by("external", cx));
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.listed(cx)).len(),
+        2,
+        "searchable as external"
+    );
+    picker.update(cx, |picker, cx| picker.choose("agy:gemini-4-neon-high", cx));
+    cx.run_until_parked();
+    let profile = saved(&data).subagents.unwrap().profiles["gem"].clone();
+    assert_eq!(profile.harness, Some(Harness::Agy));
+    assert_eq!(profile.model, "gemini-4-neon-high");
+    assert_eq!(profile.description, "Second opinion");
+
+    // Conversations get agy's configuration and offer the profile.
+    let (_dir, project) = project_dir();
+    let subagents = cx.update(|cx| crate::approvals::project_subagents(&project, cx));
+    assert_eq!(
+        subagents.agy.as_ref().map(|agy| agy.command.clone()),
+        Some(agy.to_str().unwrap().to_owned())
+    );
+    let offered: Vec<String> = subagents
+        .offered_profiles()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(offered, ["gem"]);
+
+    // Removing agy hides its profiles; its models leave the picker.
+    window
+        .update(cx, |view, _, cx| {
+            view.set_page(Page::ThirdHarness, cx);
+            view.remove_agy(cx);
+        })
+        .unwrap();
+    assert!(saved(&data).harnesses.agy.is_none());
+    assert!(
+        cx.update(|cx| crate::approvals::project_subagents(&project, cx))
+            .offered_profiles()
+            .next()
+            .is_none()
+    );
+    assert!(
+        cx.update(crate::settings::external_models_for_tests)
+            .is_empty()
+    );
 }

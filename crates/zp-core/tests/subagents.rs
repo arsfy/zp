@@ -23,6 +23,7 @@ fn profile(model: &FauxProvider) -> Profile {
         description: "Locate evidence".into(),
         thinking: ThinkingLevel::Low,
         writes: false,
+        harness: None,
     }
 }
 
@@ -885,5 +886,255 @@ async fn each_task_profile_decides_whether_its_subagents_have_write_access() {
     assert!(
         schema.contains("fix (can edit files and run commands)")
             && schema.contains("look (read-only)")
+    );
+}
+
+/// A stand-in for the agy CLI: records its arguments and replays a run.
+#[cfg(unix)]
+fn fake_agy(dir: &Path, run: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = dir.join("agy");
+    let output = dir.join("run.ndjson");
+    std::fs::write(&output, run).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\npwd > '{cwd}'\ncat '{output}'\n",
+            args = dir.join("args.txt").display(),
+            cwd = dir.join("cwd.txt").display(),
+            output = output.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script.display().to_string()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profiles_on_agy_run_the_cli_and_show_its_steps_like_a_subagent() {
+    use zp_core::subagents::Harness;
+    use zp_core::subagents::agy::{AgyConfig, AgyWriteMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let command = fake_agy(
+        bin.path(),
+        concat!(
+            r#"{"event":"init","conversation_id":"c","init":{"cwd":"/x","tools":[],"permission_mode":"request-review"}}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"a.txt"}}}}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"a.txt"},"output":"hello"}}}"#,
+            "\n",
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"a.txt says hello"}}"#,
+            "\n",
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"a.txt says hello","usage":{"input_tokens":100,"output_tokens":10,"thinking_tokens":5,"cache_read_tokens":20}}}"#,
+            "\n",
+        ),
+    );
+    // A task profile on agy.
+    let parent = FauxProvider::default();
+    let mut config = settings();
+    config.assignment = Some(Assignment::TaskProfiles);
+    config.profiles.insert(
+        "gem".into(),
+        Profile {
+            model: "gemini-4-neon-high".into(),
+            harness: Some(Harness::Agy),
+            writes: true,
+            ..profile(&parent)
+        },
+    );
+    config.agy = Some(AgyConfig {
+        command,
+        write_mode: AgyWriteMode::AcceptEdits,
+        sandbox: false,
+    });
+    parent.push(delegate(
+        json!({"task": "What does a.txt say?", "profile": "gem"}),
+    ));
+    parent.push(FauxResponse::text("Done"));
+    let session = coding(&root, &[&parent], config.clone(), None);
+    let messages = session.prompt("go").await.unwrap();
+    let schema = serde_json::to_string(&parent.requests()[0].tools).unwrap();
+    assert!(
+        schema.contains("gem (can edit files and run commands, runs on agy)"),
+        "{schema}"
+    );
+    let report = &reports(&messages)[0];
+    assert_eq!(report.status, Status::Completed);
+    assert_eq!(report.model, "agy/gemini-4-neon-high");
+    assert_eq!(report.profile.as_deref(), Some("gem"));
+    assert_eq!((report.usage.input, report.usage.output), (100, 15));
+    assert_eq!(
+        report.step_count, 1,
+        "agy's tool calls are the subagent's steps"
+    );
+    let result = messages
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .find(|result| result.tool_name == TOOL_NAME)
+        .unwrap();
+    assert!(!result.is_error);
+    // The CLI ran in the project with the task, the model and write access.
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[0], "-p");
+    assert!(args.contains(&"What does a.txt say?") || args[1].contains("What does a.txt say?"));
+    assert_eq!(
+        args[args.len() - 6..],
+        [
+            "--model",
+            "gemini-4-neon-high",
+            "--output-format",
+            "stream-json",
+            "--mode",
+            "accept-edits"
+        ]
+    );
+    let cwd = std::fs::read_to_string(bin.path().join("cwd.txt")).unwrap();
+    assert_eq!(Path::new(cwd.trim()), root.canonicalize().unwrap());
+    // Its run shows like a subagent's: the task, the tool call and its result, the answer.
+    let log = session
+        .subagent_run(&result.tool_call_id, report.transcript.as_deref())
+        .unwrap();
+    let kinds: Vec<&str> = log
+        .messages
+        .iter()
+        .map(|message| match message {
+            AgentMessage::Llm(Message::User(_)) => "task",
+            AgentMessage::Llm(Message::ToolResult(_)) => "result",
+            AgentMessage::Llm(Message::Assistant(a)) if a.tool_calls().count() > 0 => "call",
+            _ => "answer",
+        })
+        .collect();
+    assert_eq!(kinds, ["task", "call", "result", "answer"]);
+
+    // With agy off, its profiles are not offered.
+    config.agy = None;
+    let parent = FauxProvider::default();
+    parent.push(delegate(json!({"task": "x", "profile": "gem"})));
+    parent.push(FauxResponse::text("Done"));
+    let coding = coding(&root, &[&parent], config, None);
+    let messages = coding.prompt("go").await.unwrap();
+    assert!(
+        messages
+            .iter()
+            .filter_map(AgentMessage::as_tool_result)
+            .all(|result| result.is_error)
+    );
+}
+
+/// A failing agy run is a failed task with agy's error.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agy_error_fails_the_task_with_its_message() {
+    use zp_core::subagents::Harness;
+    use zp_core::subagents::agy::{AgyConfig, AgyWriteMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let command = fake_agy(
+        bin.path(),
+        r#"{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection"}}
+"#,
+    );
+    let parent = FauxProvider::default();
+    let mut config = settings();
+    config.assignment = Some(Assignment::TaskProfiles);
+    config.profiles.insert(
+        "gem".into(),
+        Profile {
+            model: "nope".into(),
+            harness: Some(Harness::Agy),
+            ..profile(&parent)
+        },
+    );
+    config.agy = Some(AgyConfig {
+        command,
+        write_mode: AgyWriteMode::AcceptEdits,
+        sandbox: false,
+    });
+    parent.push(delegate(json!({"task": "x", "profile": "gem"})));
+    parent.push(FauxResponse::text("Done"));
+    let coding = coding(dir.path(), &[&parent], config, None);
+    let messages = coding.prompt("go").await.unwrap();
+    let report = &reports(&messages)[0];
+    assert_eq!(report.status, Status::Failed);
+    let result = messages
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .find(|result| result.tool_name == TOOL_NAME)
+        .unwrap();
+    assert!(result.is_error);
+    assert!(
+        serde_json::to_string(&result.content)
+            .unwrap()
+            .contains("invalid model selection")
+    );
+    // Read-only: no write mode.
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    assert!(
+        !args
+            .lines()
+            .any(|arg| arg == "--mode" || arg.starts_with("--dangerously")),
+        "{args}"
+    );
+}
+
+/// Runs a task on the real agy CLI (signed in): `ZP_REAL_AGY=<model> cargo test -p
+/// zp-core --test subagents real_agy -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "needs the agy CLI, signed in"]
+async fn real_agy() {
+    use zp_core::subagents::Harness;
+    use zp_core::subagents::agy::{AgyConfig, AgyWriteMode};
+
+    let model = std::env::var("ZP_REAL_AGY").unwrap_or_else(|_| "gemini-4-neon-low".into());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "The answer is 42.\n").unwrap();
+    let parent = FauxProvider::default();
+    let mut config = settings();
+    config.assignment = Some(Assignment::TaskProfiles);
+    config.profiles.insert(
+        "agy".into(),
+        Profile {
+            model: model.clone(),
+            harness: Some(Harness::Agy),
+            ..profile(&parent)
+        },
+    );
+    config.agy = Some(AgyConfig {
+        command: "agy".into(),
+        write_mode: AgyWriteMode::AcceptEdits,
+        sandbox: false,
+    });
+    parent.push(delegate(
+        json!({"task": "Read notes.txt and report the answer it gives.", "profile": "agy"}),
+    ));
+    parent.push(FauxResponse::text("Done"));
+    let session = coding(dir.path(), &[&parent], config, None);
+    let messages = session.prompt("go").await.unwrap();
+    let report = &reports(&messages)[0];
+    let result = messages
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .find(|result| result.tool_name == TOOL_NAME)
+        .unwrap();
+    println!("{report:#?}\n{:#?}", result.content);
+    let log = session
+        .subagent_run(&result.tool_call_id, report.transcript.as_deref())
+        .unwrap();
+    for message in &log.messages {
+        println!("{}", serde_json::to_string(message).unwrap());
+    }
+    assert_eq!(report.status, Status::Completed);
+    assert!(
+        serde_json::to_string(&result.content)
+            .unwrap()
+            .contains("42")
     );
 }

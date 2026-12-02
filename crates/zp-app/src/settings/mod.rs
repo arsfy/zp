@@ -3,6 +3,7 @@
 //! and applied to the running app at once.
 
 mod about;
+mod harness;
 mod jev;
 mod keybindings;
 mod mcp;
@@ -29,6 +30,14 @@ use crate::ui::{CUSTOM_TITLE_BAR, checkbox, title_bar};
 pub use providers::EndpointTest;
 pub use providers::ProviderDialog;
 
+/// The external models pickers offer (tests).
+#[cfg(test)]
+pub(crate) fn external_models_for_tests(
+    cx: &mut App,
+) -> Vec<crate::review_model_picker::ExternalModel> {
+    harness::external_models(cx)
+}
+
 const SETTINGS_SIZE: (f32, f32) = (980.0, 700.0);
 const SETTINGS_MIN_SIZE: (f32, f32) = (720.0, 480.0);
 const NAV_WIDTH: f32 = 190.0;
@@ -41,6 +50,7 @@ pub enum Page {
     Providers,
     Permissions,
     Subagents,
+    ThirdHarness,
     Appearance,
     Keybindings,
     Mcp,
@@ -48,13 +58,14 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Models,
         Self::Providers,
         Self::Mcp,
         Self::Permissions,
         Self::Subagents,
+        Self::ThirdHarness,
         Self::Appearance,
         Self::Keybindings,
         Self::About,
@@ -67,6 +78,7 @@ impl Page {
             Self::Providers => "Providers",
             Self::Permissions => "Permissions",
             Self::Subagents => "Subagents",
+            Self::ThirdHarness => "Third Harness",
             Self::Appearance => "Appearance",
             Self::Keybindings => "Keybindings",
             Self::Mcp => "MCP Servers",
@@ -159,6 +171,7 @@ pub struct SettingsWindow {
     allow_commands: Entity<EditableTextState>,
     directories: Entity<EditableTextState>,
     subagent_form: subagents::SubagentForm,
+    harnesses: harness::HarnessState,
     // Keybindings
     recording: Option<&'static str>,
     _interceptor: Option<Subscription>,
@@ -279,6 +292,7 @@ impl SettingsWindow {
             allow_commands,
             directories,
             subagent_form,
+            harnesses: harness::HarnessState::default(),
             recording: None,
             _interceptor: None,
             focus_handle,
@@ -948,6 +962,7 @@ impl Render for SettingsWindow {
             Page::Providers => self.render_providers(cx),
             Page::Permissions => self.render_permissions(cx),
             Page::Subagents => self.render_subagents(cx),
+            Page::ThirdHarness => self.render_harnesses(cx),
             Page::Appearance => self.render_appearance(cx),
             Page::Keybindings => self.render_keybindings(cx),
             Page::Mcp => self.render_mcp(cx),
@@ -970,7 +985,8 @@ impl Render for SettingsWindow {
             )
             .on_action(
                 cx.listener(|this, _: &crate::actions::CloseCompletion, _, cx| {
-                    this.close_dialog(cx)
+                    this.close_dialog(cx);
+                    this.close_harness_dialog(cx);
                 }),
             )
             .on_action(
@@ -1048,6 +1064,7 @@ impl Render for SettingsWindow {
                     ),
             )
             .children(self.render_provider_dialog(cx))
+            .children(self.render_harness_dialog(cx))
             .children(self.review_model_picker.clone())
             .children(self.commit_model_picker.clone())
     }
