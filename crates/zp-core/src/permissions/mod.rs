@@ -241,6 +241,8 @@ pub struct PermissionPolicy {
     pub root: PathBuf,
     /// Directories outside the project the tools may use without asking.
     pub additional_directories: Vec<PathBuf>,
+    /// User skill directories available to read-only tools.
+    pub skill_read_directories: Vec<PathBuf>,
     /// Command prefixes that run without asking (unless destructive).
     pub allow_commands: Vec<String>,
     /// The review model (`provider/model`); `None` picks a cheap model of the agent's
@@ -391,6 +393,13 @@ impl PermissionPolicy {
             let outside: Vec<PathBuf> = tool_paths(tool, args, &self.root)
                 .into_iter()
                 .filter(|path| !self.in_scope(path, grants))
+                .filter(|path| {
+                    kind != ToolKind::Read
+                        || !self
+                            .skill_read_directories
+                            .iter()
+                            .any(|dir| path.starts_with(canonical(dir)))
+                })
                 .collect();
             if !outside.is_empty() {
                 for path in &outside {
@@ -772,6 +781,65 @@ mod tests {
             root: root.to_path_buf(),
             allow_commands: vec!["git status".into()],
             ..PermissionPolicy::default()
+        }
+    }
+
+    #[test]
+    fn user_skill_directories_are_in_scope_only_for_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = canonical(dir.path());
+        let root = base.join("project");
+        let home = base.join("home");
+        let data_dir = home.join(".zp");
+        let zp_skill = data_dir.join("skills/example/SKILL.md");
+        let agents_skill = home.join(".agents/skills/example/SKILL.md");
+        let credentials = data_dir.join("auth.json");
+        std::fs::create_dir(&root).unwrap();
+        for path in [&zp_skill, &agents_skill, &credentials] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "example").unwrap();
+        }
+        let settings = crate::settings::ProjectSettings::load(Some(&data_dir), &root, false);
+        let mut policy = settings.permission_policy(&root, Some(PermissionMode::Ask));
+        policy
+            .skill_read_directories
+            .extend(crate::resources::user_skill_directories(None, Some(&home)));
+        let grants = Grants::default();
+
+        for path in [&zp_skill, &agents_skill] {
+            for (tool, target) in [
+                ("read", path.as_path()),
+                ("grep", path.as_path()),
+                ("find", path.parent().unwrap()),
+                ("ls", path.parent().unwrap()),
+            ] {
+                assert_eq!(
+                    policy.evaluate(tool, &json!({"path": target}), &grants),
+                    Evaluation::Allow,
+                    "{tool} {target:?}",
+                );
+            }
+            for tool in ["edit", "write"] {
+                let (reasons, _) = ask(policy.evaluate(tool, &json!({"path": path}), &grants));
+                assert!(matches!(
+                    reasons.first(),
+                    Some(AskReason::OutsideProject(_))
+                ));
+            }
+        }
+
+        let (reasons, _) = ask(policy.evaluate("read", &json!({"path": credentials}), &grants));
+        assert_eq!(
+            reasons,
+            [AskReason::OutsideProject(vec![credentials.clone()])]
+        );
+
+        #[cfg(unix)]
+        {
+            let link = zp_skill.with_file_name("linked.json");
+            std::os::unix::fs::symlink(&credentials, &link).unwrap();
+            let (reasons, _) = ask(policy.evaluate("read", &json!({"path": link}), &grants));
+            assert_eq!(reasons, [AskReason::OutsideProject(vec![credentials])]);
         }
     }
 

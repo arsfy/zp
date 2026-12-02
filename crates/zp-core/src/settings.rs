@@ -318,6 +318,7 @@ pub struct ProjectSettings {
     pub global: Settings,
     /// `None` when the project has none or is not trusted.
     pub project: Option<Settings>,
+    skill_read_directories: Vec<PathBuf>,
 }
 
 impl ProjectSettings {
@@ -341,7 +342,14 @@ impl ProjectSettings {
             .unwrap_or_default();
         let file = project_settings_file(root);
         let project = (trusted && file.is_file()).then(|| Settings::load_or_default(&file));
-        Self { global, project }
+        let home = dirs::home_dir();
+        let skill_read_directories =
+            crate::resources::user_skill_directories(data_dir, home.as_deref()).collect();
+        Self {
+            global,
+            project,
+            skill_read_directories,
+        }
     }
 
     /// The permission policy for `root`; `mode` (the user's choice for this project in the
@@ -365,6 +373,7 @@ impl ProjectSettings {
                 .unwrap_or_default(),
             root: root.to_path_buf(),
             additional_directories: directories,
+            skill_read_directories: self.skill_read_directories.clone(),
             allow_commands: commands,
             review_model: project
                 .and_then(|p| p.review_model.clone())

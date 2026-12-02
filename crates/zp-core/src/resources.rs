@@ -72,6 +72,16 @@ pub(crate) const PROJECT_SKILL_DIRS: [&str; 4] = [
     ".claude/skills",
 ];
 
+pub(crate) fn user_skill_directories(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> impl Iterator<Item = PathBuf> {
+    data_dir
+        .map(|dir| dir.join("skills"))
+        .into_iter()
+        .chain(home.map(|dir| dir.join(".agents/skills")))
+}
+
 /// Splits `---` frontmatter (flat `key: value` lines) from the body.
 pub fn parse_frontmatter(text: &str) -> (BTreeMap<String, String>, String) {
     let text = text.trim_start_matches('\u{FEFF}');
@@ -338,11 +348,11 @@ impl Resources {
                 resources.load_skills(&dir.join(skills), Source::Project);
             }
         }
-        if let Some(data) = data_dir {
-            resources.load_skills(&data.join("skills"), Source::User);
+        for dir in user_skill_directories(data_dir, home) {
+            resources.load_skills(&dir, Source::User);
         }
         if let Some(home) = home {
-            for skills in [".agents/skills", ".codex/skills", ".claude/skills"] {
+            for skills in [".codex/skills", ".claude/skills"] {
                 resources.load_skills(&home.join(skills), Source::User);
             }
         }
