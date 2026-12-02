@@ -337,6 +337,7 @@ pub fn run(out: PathBuf) {
     split_panes(&mut cx, &root, &out);
     changes(&mut cx, &faux, &out);
     subagent_edits(&mut cx, &faux, &out);
+    parallel_subagents(&mut cx, &faux, &out);
     approvals(&mut cx, &faux, &out);
     settings_pages(&mut cx, &out);
     advanced(&mut cx, &faux, &data_dir_of(&data), &out);
@@ -1428,7 +1429,20 @@ fn subagent_edits(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std:
     pump(cx, Duration::from_millis(50));
     cx.dispatch_action(any, SendMessage);
     pump(cx, Duration::from_millis(3000));
-    // Open the finished card to show the files it changed.
+    // Open its run in the side panel: the files it changed and what it did.
+    open_first_subagent(cx, any);
+    pump(cx, Duration::from_millis(300));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("14b-subagent-write-access.png"))
+        .unwrap();
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();
+    });
+}
+
+/// Opens the first subagent of the active conversation's first response in the panel.
+fn open_first_subagent(cx: &mut VisualTestAppContext, any: gpui::AnyWindowHandle) {
     cx.update_window(any, |_, window, cx| {
         let view = window.root::<ProjectWindow>().flatten().unwrap();
         let conversation = view.read(cx).active_conversation().unwrap().clone();
@@ -1442,14 +1456,153 @@ fn subagent_edits(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std:
                 .unwrap()
                 .id
                 .clone();
-            c.toggle_tool(&call, 1, false, cx);
+            c.open_subagent_run(&call, cx);
         });
     })
     .unwrap();
+}
+
+/// Three parallel subagents on their own profiles: cards in a "Subagents" frame, one
+/// still working with its run open live in the side panel, then all done.
+fn parallel_subagents(cx: &mut VisualTestAppContext, faux: &FauxProvider, out: &std::path::Path) {
+    use zp_core::subagents::{Assignment, Profile, SubagentSettings};
+    let project = tempfile::tempdir().unwrap();
+    let root = zp_core::project::normalize_project_path(project.path()).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/parser.rs"),
+        "pub fn parse(input: &str) -> Expr {\n    todo!()\n}\n",
+    )
+    .unwrap();
+    let providers = [
+        FauxProvider::new("explore"),
+        FauxProvider::new("tests"),
+        FauxProvider::new("docs"),
+    ];
+    cx.update(|cx| {
+        for provider in &providers {
+            cx.global::<AppModels>()
+                .models
+                .register(Arc::new(provider.clone()));
+        }
+        crate::store::AppSettings::update(cx, |settings| {
+            let mut subagents = SubagentSettings {
+                enabled: Some(true),
+                assignment: Some(Assignment::TaskProfiles),
+                default_profile: Some("explore".into()),
+                ..SubagentSettings::default()
+            };
+            for provider in &providers {
+                subagents.profiles.insert(
+                    provider.model().provider.clone(),
+                    Profile {
+                        model: provider.model().qualified_id(),
+                        description: String::new(),
+                        thinking: zp_ai::ThinkingLevel::Low,
+                        writes: false,
+                    },
+                );
+            }
+            settings.subagents = Some(subagents);
+        })
+        .unwrap();
+    });
+    faux.push(FauxResponse::blocks(vec![
+        FauxBlock::Text("I'll look at the parser, its tests and the docs in parallel.".into()),
+        FauxBlock::ToolCall {
+            name: "subagent".into(),
+            arguments: json!({"task": "Find where expressions are parsed and how errors are reported", "profile": "explore"}),
+        },
+        FauxBlock::ToolCall {
+            name: "subagent".into(),
+            arguments: json!({"task": "List the parser tests and what they cover", "profile": "tests"}),
+        },
+        FauxBlock::ToolCall {
+            name: "subagent".into(),
+            arguments: json!({"task": "Check the README for the expression syntax", "profile": "docs"}),
+        },
+    ]));
+    faux.push(FauxResponse::text(
+        "The parser is a stub; tests and docs describe the syntax.",
+    ));
+    providers[0].push(FauxResponse::blocks(vec![
+        FauxBlock::Thinking("Start from the parser module and follow `parse`.".into()),
+        FauxBlock::ToolCall {
+            name: "grep".into(),
+            arguments: json!({"pattern": "fn parse", "path": "src"}),
+        },
+        FauxBlock::ToolCall {
+            name: "read".into(),
+            arguments: json!({"path": "src/parser.rs"}),
+        },
+    ]));
+    providers[0].push(FauxResponse::text(
+        "Expressions are parsed by `parse` in **src/parser.rs:1**, which is still a `todo!()`: \
+         no errors are reported yet.",
+    ));
+    providers[1].push(FauxResponse::blocks(vec![
+        FauxBlock::Thinking("Look for test files first.".into()),
+        FauxBlock::ToolCall {
+            name: "find".into(),
+            arguments: json!({"pattern": "*test*"}),
+        },
+    ]));
+    providers[1].push(FauxResponse::blocks(vec![
+        FauxBlock::Text("No parser tests exist yet. Next I'll check the crate's".into()),
+        FauxBlock::WaitForCancellation,
+    ]));
+    providers[2].push(FauxResponse::text(
+        "The README does not document the syntax.",
+    ));
+
+    let window = cx
+        .open_offscreen_window(size(px(1440.), px(860.)), |window, cx| {
+            cx.new(|cx| ProjectWindow::new(root.clone(), window, cx))
+        })
+        .unwrap();
+    let any = window.into();
+    pump(cx, Duration::from_millis(200));
+    cx.simulate_input(any, "How does the parser handle expressions?");
+    pump(cx, Duration::from_millis(50));
+    cx.dispatch_action(any, SendMessage);
+    pump(cx, Duration::from_millis(2500));
+    // The tests subagent still works: open its run live.
+    let calls = cx
+        .update_window(any, |_, window, cx| {
+            let view = window.root::<ProjectWindow>().flatten().unwrap();
+            let conversation = view.read(cx).active_conversation().unwrap().clone();
+            conversation.update(cx, |c, cx| {
+                let calls: Vec<String> = c
+                    .transcript()
+                    .assistant(1)
+                    .unwrap()
+                    .tool_calls()
+                    .map(|call| call.id.clone())
+                    .collect();
+                c.open_subagent_run(&calls[1], cx);
+                calls
+            })
+        })
+        .unwrap();
     pump(cx, Duration::from_millis(300));
     cx.capture_screenshot(any)
         .unwrap()
-        .save(out.join("14b-subagent-write-access.png"))
+        .save(out.join("14c-subagents-running.png"))
+        .unwrap();
+    // Stop it; the explorer's finished run in the panel.
+    cx.update_window(any, |_, window, cx| {
+        let view = window.root::<ProjectWindow>().flatten().unwrap();
+        let conversation = view.read(cx).active_conversation().unwrap().clone();
+        conversation.update(cx, |c, cx| {
+            c.cancel_subagent(&calls[1]);
+            c.open_subagent_run(&calls[0], cx);
+        });
+    })
+    .unwrap();
+    pump(cx, Duration::from_millis(2000));
+    cx.capture_screenshot(any)
+        .unwrap()
+        .save(out.join("14d-subagents-done.png"))
         .unwrap();
     cx.update(|cx| {
         crate::store::AppSettings::update(cx, |settings| settings.subagents = None).unwrap();

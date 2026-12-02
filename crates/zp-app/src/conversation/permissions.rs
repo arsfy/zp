@@ -283,6 +283,13 @@ impl ConversationView {
     }
 
     /// Whether the review model is deciding on call `call_id`.
+    /// Whether call `call_id` (or what its subagent does) waits for the user.
+    pub(super) fn has_approval(&self, call_id: &str) -> bool {
+        self.approvals
+            .iter()
+            .any(|approval| approval.request.tool_call_id == call_id)
+    }
+
     pub(crate) fn is_reviewing(&self, call_id: &str) -> bool {
         self.reviewing.contains(call_id)
     }

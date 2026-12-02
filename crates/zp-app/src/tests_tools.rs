@@ -707,8 +707,14 @@ fn a_subagent_with_write_access_asks_on_its_card_and_its_changes_are_diffed_and_
     });
     assert!(report.unwrap().writes);
 
-    // The card lists the changed files; each opens the diff view.
-    conversation.update(cx, |view, cx| view.toggle_tool(&call_id, 1, false, cx));
+    // Its card opens the run in the side panel, which lists the changed files; each
+    // opens the diff view.
+    click(window, "subagent-card-0", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view.subagent_panel()),
+        (vec![call_id.clone()], 0)
+    );
     click(window, "subagent-file-1", cx);
     cx.run_until_parked();
     let diff = window
@@ -740,4 +746,155 @@ fn a_subagent_with_write_access_asks_on_its_card_and_its_changes_are_diffed_and_
         "one\n"
     );
     assert!(conversation.read_with(cx, |view, _| view.change_log().tool_reverted(&call_id)));
+}
+
+#[gpui::test]
+fn parallel_subagents_show_as_cards_and_open_their_runs_in_side_tabs(cx: &mut TestAppContext) {
+    use zp_core::subagents::{Assignment, Profile, SubagentSettings};
+
+    let faux = FauxProvider::default();
+    // Each profile on its own provider, so the parallel children's scripts do not mix.
+    let one = FauxProvider::new("one");
+    let two = FauxProvider::new("two");
+    faux.push(FauxResponse::blocks(vec![
+        FauxBlock::ToolCall {
+            name: "subagent".into(),
+            arguments: json!({"task": "Look at a.txt", "profile": "first"}),
+        },
+        FauxBlock::ToolCall {
+            name: "subagent".into(),
+            arguments: json!({"task": "Look at the rest", "profile": "second"}),
+        },
+    ]));
+    faux.push(FauxResponse::text("Both done"));
+    one.push(FauxResponse::blocks(vec![
+        FauxBlock::Thinking("Read the file first".into()),
+        FauxBlock::ToolCall {
+            name: "read".into(),
+            arguments: json!({"path": "a.txt"}),
+        },
+    ]));
+    one.push(FauxResponse::text("a.txt says hello"));
+    two.push(FauxResponse::text("Nothing else here"));
+    let _data = setup_models(cx, &[&faux, &one, &two], false);
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            let profile = |provider: &FauxProvider| Profile {
+                model: provider.model().qualified_id(),
+                description: String::new(),
+                thinking: zp_ai::ThinkingLevel::Low,
+                writes: false,
+            };
+            let mut subagents = SubagentSettings {
+                enabled: Some(true),
+                assignment: Some(Assignment::TaskProfiles),
+                default_profile: Some("first".into()),
+                ..SubagentSettings::default()
+            };
+            subagents.profiles.insert("first".into(), profile(&one));
+            subagents.profiles.insert("second".into(), profile(&two));
+            settings.subagents = Some(subagents);
+        })
+        .unwrap()
+    });
+    let (_dir, project) = project_dir();
+    std::fs::write(project.join("a.txt"), "hello\n").unwrap();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "Look around in parallel", cx);
+    idle(&conversation, 3, cx);
+    let calls: Vec<String> = conversation.read_with(cx, |view, _| {
+        view.transcript()
+            .assistant(1)
+            .unwrap()
+            .tool_calls()
+            .map(|call| call.id.clone())
+            .collect()
+    });
+    let visible = |selector: &'static str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds(selector)
+            .is_some()
+    };
+    // One frame with a card per subagent, side by side.
+    assert!(visible("subagents-group", cx));
+    let bounds = |selector: &'static str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds(selector)
+            .unwrap()
+    };
+    let (first, second) = (bounds("subagent-card-0", cx), bounds("subagent-card-1", cx));
+    assert_eq!(first.top(), second.top(), "in one row");
+    assert!(first.right() <= second.left());
+    assert!(!visible("subagent-panel", cx));
+
+    // A card opens its run in a side tab, like the main transcript.
+    click(window, "subagent-card-1", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view.subagent_panel()),
+        (vec![calls[1].clone()], 0)
+    );
+    assert!(visible("subagent-panel", cx) && visible("subagent-run-task", cx));
+    let log = conversation.read_with(cx, |view, _| view.subagent_run_log(&calls[1]));
+    let log = log.unwrap();
+    assert!(log.done);
+    assert_eq!(
+        log.messages.last().unwrap().as_assistant().unwrap().text(),
+        "Nothing else here"
+    );
+
+    // The other card adds a tab; its run shows the thinking and the tool call.
+    click(window, "subagent-card-0", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view.subagent_panel()),
+        (vec![calls[1].clone(), calls[0].clone()], 1)
+    );
+    assert!(visible("subagent-run-tool", cx));
+    let log = conversation.read_with(cx, |view, _| view.subagent_run_log(&calls[0]));
+    let read_result = log
+        .unwrap()
+        .messages
+        .iter()
+        .filter_map(zp_agent::AgentMessage::as_tool_result)
+        .map(|result| result.tool_name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(read_result, ["read"]);
+
+    // Tabs switch and close; closing the last closes the panel.
+    click(window, "subagent-tab-0", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view.subagent_panel().1),
+        0
+    );
+    click(window, "subagent-tab-close-0", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view.subagent_panel()),
+        (vec![calls[0].clone()], 0)
+    );
+    click(window, "subagent-panel-close", cx);
+    cx.run_until_parked();
+    assert!(!visible("subagent-panel", cx));
+
+    // A reopened session shows the stored runs.
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    let log = conversation.read_with(cx, |view, _| view.subagent_run_log(&calls[0]));
+    assert_eq!(
+        log.unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .as_assistant()
+            .unwrap()
+            .text(),
+        "a.txt says hello"
+    );
 }

@@ -2,6 +2,7 @@
 //! settings give write access, tasks that change files and run commands in the workspace
 //! under the parent's permission mode.
 
+mod run;
 mod settings;
 
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ use crate::UsageTotals;
 use crate::checkpoint::{BlobStore, RecordedChange};
 use crate::permissions::{AskReason, PermissionGate, PermissionRequest, ToolKind};
 
+pub use run::{RunLog, SubagentRuns};
 pub use settings::{
     Approval, Assignment, MAX_REQUESTS_PER_TASK, MAX_TIMEOUT_SECONDS, Profile, SubagentSettings,
     valid_profile_id,
@@ -79,6 +81,9 @@ pub struct Report {
     /// While running: the end of what the subagent is thinking or writing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<Activity>,
+    /// The finished run's transcript in the session's file store (see [`RunLog::load`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
     /// Whether the task had write access (could change files and run commands).
     #[serde(default, alias = "edits", skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,
@@ -329,6 +334,8 @@ pub(crate) struct SubagentTool {
     /// Subagent edits run one at a time, so parallel tasks do not overwrite each other's
     /// changes to a file.
     edit_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The runs, for showing what each subagent did.
+    runs: SubagentRuns,
     description: String,
     slots: Semaphore,
     calls: Mutex<Calls>,
@@ -341,6 +348,7 @@ impl SubagentTool {
         settings: SubagentSettings,
         permissions: Option<Arc<PermissionGate>>,
         blobs: BlobStore,
+        runs: SubagentRuns,
     ) -> Self {
         let description = if settings.any_writes() {
             "Delegate one task to an independent subagent. Send multiple independent calls \
@@ -360,6 +368,7 @@ impl SubagentTool {
             permissions,
             blobs,
             edit_lock: Arc::default(),
+            runs,
             description: description.to_owned(),
             calls: Mutex::default(),
         }
@@ -564,6 +573,7 @@ impl SubagentTool {
             steps: Vec::new(),
             step_count: 0,
             activity: None,
+            transcript: None,
             writes: task.writes,
         };
         // Wait for a slot; the timeout only starts once the task runs.
@@ -671,7 +681,10 @@ impl SubagentTool {
         }));
         let updates = ctx.clone();
         let progress = live.clone();
+        let recorder = self.runs.start(&ctx.tool_call_id);
+        let record = recorder.clone();
         let _subscription = child.subscribe(move |event| {
+            record.apply(event);
             let mut live = progress.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(now) = live.apply(event) else {
                 return;
@@ -703,6 +716,11 @@ impl SubagentTool {
         if outcome.is_err() {
             cancel.cancel();
         }
+        recorder.finish();
+        // Kept for showing the run once the session is reopened.
+        report.transcript = RunLog::store(&self.blobs, &messages)
+            .inspect_err(|error| tracing::warn!(%error, "could not store a subagent's run"))
+            .ok();
         for message in messages
             .iter()
             .filter_map(|message| message.as_assistant())

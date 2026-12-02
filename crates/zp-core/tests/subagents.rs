@@ -133,6 +133,55 @@ async fn task_profiles_run_a_distinct_model_with_scoped_tools_and_accounted_usag
     let run = coding.prompt("private parent transcript").await.unwrap();
     let reports = reports(&run);
     assert_eq!(reports.len(), 1);
+
+    // The run is kept for showing what the subagent did: live, and stored once done.
+    let call_id = run
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .find(|result| result.tool_name == TOOL_NAME)
+        .unwrap()
+        .tool_call_id
+        .clone();
+    let live = coding.subagent_run(&call_id, None).unwrap();
+    assert!(live.done && live.streaming.is_none());
+    let stored =
+        zp_core::subagents::RunLog::load(coding.blobs(), reports[0].transcript.as_deref().unwrap())
+            .unwrap();
+    // The same transcript (costs may differ in the last digit through JSON).
+    let texts = |messages: &[AgentMessage]| -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| match message {
+                AgentMessage::Llm(Message::Assistant(assistant)) => {
+                    format!("{}|{}", assistant.text(), assistant.tool_calls().count())
+                }
+                other => serde_json::to_string(other).unwrap(),
+            })
+            .collect()
+    };
+    assert_eq!(texts(&stored.messages), texts(&live.messages));
+    let first = serde_json::to_string(&stored.messages[0]).unwrap();
+    assert!(first.contains("find evidence"), "starts with the task");
+    assert_eq!(
+        stored
+            .messages
+            .last()
+            .unwrap()
+            .as_assistant()
+            .unwrap()
+            .text(),
+        "Found evidence at src/allowed.txt:1"
+    );
+    // A call that did not run here loads from the store.
+    assert!(coding.subagent_run("elsewhere", None).is_none());
+    assert_eq!(
+        coding
+            .subagent_run("elsewhere", reports[0].transcript.as_deref())
+            .unwrap()
+            .messages
+            .len(),
+        stored.messages.len()
+    );
     assert_eq!(reports[0].model, "child/faux-1");
     assert_eq!(reports[0].profile.as_deref(), Some("explore"));
     assert_eq!(reports[0].status, Status::Completed);

@@ -13,6 +13,7 @@ mod progress;
 mod questions;
 mod queued;
 mod render;
+mod subagents;
 mod temp_files;
 pub mod transcript;
 pub mod tree;
@@ -307,6 +308,17 @@ pub struct ConversationView {
     temp_uses: temp_files::TempUses,
     /// Whether the session tree overlay is shown.
     tree_open: bool,
+    /// Subagent runs open in the side panel (their `subagent` call IDs) and the shown one.
+    subagent_tabs: Vec<String>,
+    subagent_tab: usize,
+    subagent_scroll: ScrollHandle,
+    /// Text selection and focus of the side panel.
+    subagent_selection: TextSelection,
+    subagent_focus: FocusHandle,
+    /// Stored subagent runs loaded for the panel, by call ID.
+    loaded_runs: RefCell<HashMap<String, Arc<zp_core::subagents::RunLog>>>,
+    /// Thinking blocks and tool cards of subagent runs the user opened or closed.
+    run_expanded: HashMap<String, bool>,
     /// A model title was already requested for this session.
     title_requested: bool,
     focus_handle: FocusHandle,
@@ -360,7 +372,15 @@ impl ConversationView {
                 this.update_completion(cx);
             }),
         ];
+        let subagent_focus = cx.focus_handle();
         let mut this = Self {
+            subagent_tabs: Vec::new(),
+            subagent_tab: 0,
+            subagent_scroll: ScrollHandle::new(),
+            subagent_selection: TextSelection::new(subagent_focus.clone()),
+            subagent_focus,
+            loaded_runs: RefCell::default(),
+            run_expanded: HashMap::new(),
             text_selection: TextSelection::new(focus_handle.clone()),
             root,
             coding: None,

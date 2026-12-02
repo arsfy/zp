@@ -40,13 +40,13 @@ use zp_core::subagents::Status as SubagentStatus;
 /// Readable width of the transcript and composer.
 const CONTENT_WIDTH: f32 = 820.0;
 /// Lines of tool output shown in an expanded card.
-const OUTPUT_PREVIEW_LINES: usize = 30;
+pub(super) const OUTPUT_PREVIEW_LINES: usize = 30;
 /// Limits the work of drawing a streamed file preview, including long single lines.
 const LIVE_FILE_PREVIEW_BYTES: usize = 8 * 1024;
 /// Lines of a subagent's conclusion shown before "Show all".
 const SUBAGENT_PREVIEW_LINES: usize = 24;
 
-fn styled_file_text(call: &ToolCall, text: String, dark: bool) -> StyledText {
+pub(super) fn styled_file_text(call: &ToolCall, text: String, dark: bool) -> StyledText {
     let path = call.arguments["path"].as_str();
     let highlights = crate::markdown::highlight::highlight(path, &text, dark);
     let styled = StyledText::new(text);
@@ -101,7 +101,7 @@ fn live_preview_tail(text: &str) -> (&str, bool) {
 
 /// What a finished subagent took: time, model requests, tokens and cost, leaving out
 /// what is zero.
-fn subagent_stats(report: &zp_core::subagents::Report) -> Option<String> {
+pub(super) fn subagent_stats(report: &zp_core::subagents::Report) -> Option<String> {
     let usage = &report.usage;
     let tokens = usage.input + usage.output + usage.cache_read + usage.cache_write;
     let mut parts = Vec::new();
@@ -131,7 +131,7 @@ fn subagent_stats(report: &zp_core::subagents::Report) -> Option<String> {
 const SUBAGENT_LIVE_STEPS: usize = 3;
 
 /// Diff rows shown under a tool card.
-const INLINE_DIFF_ROWS: usize = 40;
+pub(super) const INLINE_DIFF_ROWS: usize = 40;
 /// Changed files initially shown in a completed answer.
 const TURN_FILE_PREVIEW: usize = 3;
 /// Models listed at once in the picker.
@@ -154,7 +154,7 @@ fn centered(content: impl IntoElement) -> gpui::Div {
 }
 
 /// Gives compact JSON and request IDs soft break points in the displayed error.
-fn wrappable_error(text: &str) -> SharedString {
+pub(super) fn wrappable_error(text: &str) -> SharedString {
     const CHUNK_LENGTH: usize = 12;
     static LONG_RUN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"[!-~]{{{},}}", CHUNK_LENGTH + 1)).unwrap());
@@ -193,8 +193,8 @@ const ICON_CHECK: &[u8] = include_bytes!("../../../../assets/icons/check.svg");
 const ICON_EDIT: &[u8] = include_bytes!("../../../../assets/icons/pencil.svg");
 const ICON_BRANCH: &[u8] = include_bytes!("../../../../assets/icons/git-branch.svg");
 const ICON_FORK: &[u8] = include_bytes!("../../../../assets/icons/square-arrow-out-up-right.svg");
-const ICON_REVERT: &[u8] = include_bytes!("../../../../assets/icons/undo-2.svg");
-const ICON_OPEN_DIFF: &[u8] = include_bytes!("../../../../assets/icons/maximize-2.svg");
+pub(super) const ICON_REVERT: &[u8] = include_bytes!("../../../../assets/icons/undo-2.svg");
+pub(super) const ICON_OPEN_DIFF: &[u8] = include_bytes!("../../../../assets/icons/maximize-2.svg");
 const ICON_DROPDOWN: &[u8] = include_bytes!("../../../../assets/icons/triangle-down.svg");
 
 fn format_message_time(timestamp: i64, now: DateTime<Local>) -> Option<String> {
@@ -891,8 +891,22 @@ impl ConversationView {
         let mut column = div().flex().flex_col().gap_2();
         // Only the last block of a streaming message still changes.
         let growing = |block: usize| streaming && block + 1 == message.content.len();
+        // The response's subagents show together, where the first one was called.
+        let first_subagent = super::subagents::first_subagent_block(message);
         for (block, content) in message.content.iter().enumerate() {
             column = match content {
+                AssistantContent::ToolCall(call) if call.name == zp_core::subagents::TOOL_NAME => {
+                    if Some(block) == first_subagent {
+                        let calls: Vec<ToolCall> = message
+                            .tool_calls()
+                            .filter(|call| call.name == zp_core::subagents::TOOL_NAME)
+                            .cloned()
+                            .collect();
+                        column.child(self.render_subagent_group(row, &calls, cx))
+                    } else {
+                        column
+                    }
+                }
                 AssistantContent::Text(text) if text.text.trim().is_empty() => column,
                 AssistantContent::Text(text) => {
                     let blocks = self.parsed_markdown(&text.text, growing(block));
@@ -1120,7 +1134,7 @@ impl ConversationView {
     }
 
     /// The report of subagent call `id`, while it runs and once it is done.
-    fn subagent_report(&self, id: &str) -> Option<zp_core::subagents::Report> {
+    pub(super) fn subagent_report(&self, id: &str) -> Option<zp_core::subagents::Report> {
         self.transcript
             .tool(id)?
             .details
@@ -1525,7 +1539,7 @@ impl ConversationView {
 
     /// A subagent's card: its model and progress while it works; then what the run took
     /// and its conclusion as Markdown (long conclusions start shortened).
-    fn render_subagent_body(
+    pub(super) fn render_subagent_body(
         &self,
         row: usize,
         call: &ToolCall,
@@ -1579,54 +1593,7 @@ impl ConversationView {
                 .text_color(colors.text_muted)
                 .child(expand_tabs(&line, TAB_WIDTH).into_owned())
         });
-        let files = self.subagent_files(&call.id);
-        let changed = (!files.is_empty()).then(|| {
-            let rows = files.into_iter().enumerate().map(|(index, file)| {
-                let id = call.id.clone();
-                div()
-                    .id(ElementId::Name(
-                        format!("subagent-file-{}-{index}", call.id).into(),
-                    ))
-                    .debug_selector(move || format!("subagent-file-{index}"))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .cursor_pointer()
-                    .hover_style(|s| s.text_color(colors.text))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(cx.theme().metrics.mono_font.clone())
-                            .text_size(px(11.))
-                            .child(self.display_path(&file.path)),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(colors.success)
-                            .child(format!("+{}", file.added)),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(colors.error)
-                            .child(format!("−{}", file.removed)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_subagent_diff(&id, index, cx);
-                    }))
-            });
-            div()
-                .debug_selector(|| "subagent-changed-files".into())
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(div().text_color(colors.text_muted).child("Changed files"))
-                .children(rows)
-        });
+        let changed = self.render_subagent_changed_files(&call.id, cx);
         let body = body
             .children(
                 subagent_stats(report)
@@ -1701,6 +1668,63 @@ impl ConversationView {
         )
         .children(toggle)
         .into_any_element()
+    }
+
+    /// The files subagent call `call_id` changed, each opening the diff view.
+    pub(super) fn render_subagent_changed_files(
+        &self,
+        call_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let colors = cx.theme().colors.clone();
+        let files = self.subagent_files(call_id);
+        (!files.is_empty()).then(|| {
+            let rows = files.into_iter().enumerate().map(|(index, file)| {
+                let id = call_id.to_owned();
+                div()
+                    .id(ElementId::Name(
+                        format!("subagent-file-{call_id}-{index}").into(),
+                    ))
+                    .debug_selector(move || format!("subagent-file-{index}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .hover_style(|s| s.text_color(colors.text))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(cx.theme().metrics.mono_font.clone())
+                            .text_size(px(11.))
+                            .child(self.display_path(&file.path)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(colors.success)
+                            .child(format!("+{}", file.added)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(colors.error)
+                            .child(format!("−{}", file.removed)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_subagent_diff(&id, index, cx);
+                    }))
+            });
+            div()
+                .debug_selector(|| "subagent-changed-files".into())
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().text_color(colors.text_muted).child("Changed files"))
+                .children(rows)
+        })
     }
 
     /// What a running subagent is doing, in a few lines: its latest tool calls and the
@@ -2797,6 +2821,7 @@ impl ConversationView {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.text_selection.begin_frame();
+        self.subagent_selection.begin_frame();
         let display = AppSettings::transcript(cx);
         if display != self.display {
             // Blocks may have opened or closed: measure the rows again.
@@ -2886,22 +2911,32 @@ impl Render for ConversationView {
                 }),
             )
             .size_full()
-            .relative()
             .flex()
-            .flex_col()
-            .justify_end()
+            .flex_row()
             .child(
                 div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .pt_2()
-                    .child(transcript),
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .pt_2()
+                            .child(transcript),
+                    )
+                    .child(self.render_composer(cx))
+                    .when(self.tree_open, |this| this.child(self.render_tree(cx)))
+                    .children(self.review_model_picker.clone()),
             )
-            .child(self.render_composer(cx))
-            .when(self.tree_open, |this| this.child(self.render_tree(cx)))
-            .children(self.review_model_picker.clone())
+            // What the opened subagents did, beside the conversation.
+            .children(self.render_subagent_panel(cx))
             .map(|this| {
                 // The task list opening or closing above the composer.
                 if self.disclosures.take_animating() {

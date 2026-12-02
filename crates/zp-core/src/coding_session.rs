@@ -22,7 +22,7 @@ use crate::compaction::{self, CompactionSettings};
 use crate::permissions::{PermissionGate, PermissionPolicy};
 use crate::plan::{self, SubmitPlan};
 use crate::resources::Resources;
-use crate::subagents::{self, SubagentSettings, SubagentTool};
+use crate::subagents::{self, RunLog, SubagentRuns, SubagentSettings, SubagentTool};
 use crate::system_prompt::{SystemPromptOptions, build_system_prompt, load_context_files};
 
 const COMPACTION_PREFIX: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
@@ -327,6 +327,8 @@ pub struct CodingSession {
     permissions: Option<Arc<PermissionGate>>,
     asker: Option<Arc<dyn zp_tools::Asker>>,
     tool_inputs: Mutex<ToolInputs>,
+    /// What subagents did, kept across changes to the subagent settings.
+    subagent_runs: SubagentRuns,
     compaction: CompactionState,
     _persistence: Subscription,
 }
@@ -538,6 +540,7 @@ impl CodingSession {
             session.append_thinking_level_change(thinking)?;
         }
 
+        let subagent_runs = SubagentRuns::default();
         let subagent = subagents.is_usable().then(|| {
             Arc::new(SubagentTool::new(
                 cwd.clone(),
@@ -545,6 +548,7 @@ impl CodingSession {
                 subagents,
                 permissions.clone(),
                 blobs.clone(),
+                subagent_runs.clone(),
             ))
         });
         let tools = tools.unwrap_or_else(|| zp_tools::coding_tools(&cwd));
@@ -626,6 +630,7 @@ impl CodingSession {
                 subagent,
                 planning: false,
             }),
+            subagent_runs,
             compaction,
             _persistence: persistence,
         })
@@ -806,6 +811,7 @@ impl CodingSession {
                 settings,
                 self.permissions.clone(),
                 self.blobs.clone(),
+                self.subagent_runs.clone(),
             ))
         });
         self.apply_tools(&inputs);
@@ -834,6 +840,17 @@ impl CodingSession {
             ),
         );
         self.rebuild_system_prompt();
+    }
+
+    /// What subagent call `call_id` did: live from this process, else its stored
+    /// transcript (`transcript` from its report).
+    pub fn subagent_run(&self, call_id: &str, transcript: Option<&str>) -> Option<Arc<RunLog>> {
+        self.subagent_runs.get(call_id).or_else(|| {
+            let log = RunLog::load(&self.blobs, transcript?)
+                .inspect_err(|error| tracing::warn!(%error, "could not load a subagent's run"))
+                .ok()?;
+            Some(Arc::new(log))
+        })
     }
 
     /// Cancels a queued or running subagent.
