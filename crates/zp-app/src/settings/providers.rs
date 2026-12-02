@@ -753,7 +753,7 @@ impl SettingsWindow {
                             div()
                                 .text_size(px(12.))
                                 .text_color(colors.text_muted)
-                                .child("Sign in with your account, or use an API key. Both live in the system keychain; variables like OPENAI_API_KEY work too."),
+                                .child("Sign in with your account, or use an API key."),
                         ),
                 )
                 .child(
