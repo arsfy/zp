@@ -144,13 +144,13 @@ impl ReviewModelPicker {
     }
 
     /// The specs listed for the current filter (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn listed(&self, cx: &App) -> Vec<String> {
         self.choices(cx).iter().map(Choice::spec).collect()
     }
 
     /// Filters the list as if `text` were typed (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn filter_by(&mut self, text: &str, cx: &mut Context<Self>) {
         self.filter
             .update(cx, |filter, cx| filter.emplace(text, cx));

@@ -75,13 +75,13 @@ pub(crate) fn agy_model_name(model: &str, cx: &App) -> Option<String> {
 
 impl SettingsWindow {
     /// The open harness dialog (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn harness_dialog_open(&self) -> bool {
         self.harnesses.dialog.is_some()
     }
 
     /// The agy dialog's program field (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn agy_command_field(&self) -> Option<Entity<EditableTextState>> {
         match &self.harnesses.dialog {
             Some(HarnessDialog::Agy { command, .. }) => Some(command.clone()),
@@ -90,7 +90,7 @@ impl SettingsWindow {
     }
 
     /// agy's version, or why checking it failed (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn agy_check(&self) -> Option<&Result<String, String>> {
         self.harnesses.check.as_ref()
     }

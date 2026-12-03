@@ -31,7 +31,7 @@ pub use providers::EndpointTest;
 pub use providers::ProviderDialog;
 
 /// The external models pickers offer (tests).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn external_models_for_tests(
     cx: &mut App,
 ) -> Vec<crate::review_model_picker::ExternalModel> {
