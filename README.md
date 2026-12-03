@@ -18,7 +18,7 @@ English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-HK.md)
 
 *The installation package is about 18–24 MB, and the executable after installation is 30–45 MB.*
 
-<img width="100%" alt="Home" src="https://github.com/user-attachments/assets/81ac4837-feef-4730-b309-c15fcebbcd08" />
+<img width="100%" alt="Home" src="https://github.com/user-attachments/assets/e785f648-7ecb-41a1-b33f-bdb45723b476" />
 
 *Small footprint, low overhead, zero trackers, no bloat—that's the design philosophy behind ZP.*
 

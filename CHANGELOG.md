@@ -1,4 +1,28 @@
-## v0.1.1-rc.2 24 Nov 2026
+## v0.1.1 03 Dec 2026
+
+#### Interface
+
+- Split conversation panes horizontally or vertically (**Split Right**, **Split Left**, **Split Up**, **Split Down** from the **View** menu, command palette, or `⌘K` / `Ctrl+K` + arrow keys). Each pane has its own tab bar; tabs can be dragged between panes or dropped on a pane edge to split it, dividers can be dragged to resize panes, and the split layout persists per project window.
+- Dock the **Session list** (default left) and **Changes** / Git panel (default right) to either window edge in **Settings → Appearance → Panel positions**.
+- Adjusted status bar spacing and added a dedicated active icon color (`status_bar_active_icon`) for active status bar toggles.
+- Shortened the provider sign-in hint in **Settings → Providers**.
+
+#### Editor & Diffs
+
+- Edit working-tree diffs in place with a new syntax-highlighted code editor, save changes to disk (`⌘S` / `Ctrl+S` or **Save**), and get Save / Discard / Cancel prompts when closing or switching files with unsaved edits.
+- Open a `write` or `edit` tool call's diff directly from the card header, and click the **Show N more files** overflow row in a turn's changes summary.
+
+#### Subagents
+
+- Subagents can now be given optional write access to edit files (`edit`, `write`) and run commands (`bash`) under the main agent's permission mode — toggled globally for **Follow main model** or per profile in **Settings → Subagents**. Subagent file changes are shown, recorded in the turn's changes, and revertible.
+- Parallel subagent calls in a response are grouped into a card grid inside a **Subagents** frame; clicking a card opens a side panel with a tab per run showing its task, thinking, answers, tool calls, and diffs.
+- Subagent task profiles can run on external agent harnesses via the `agy` CLI: configure the harness in **Settings → Third Harness** (command path, write mode — **Accept edits**, **Auto**, or **Skip permissions** — `--sandbox`, and model list), pick external models in profile model pickers, and inspect their runs in the subagent side panel alongside native runs.
+
+#### Permissions
+
+- Read-only tools (`read`, `grep`, `find`, `ls`) can access user skill directories without asking, while writes to those directories and reads of other files in the data directory remain out of scope.
+
+## v0.1.1-rc.2 24 Nov 2026 `0a7d9e8`
 
 #### Plan mode
 
