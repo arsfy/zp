@@ -16,6 +16,13 @@ pub fn normalize_project_path(path: &Path) -> std::io::Result<PathBuf> {
     Ok(strip_verbatim(canonical))
 }
 
+/// `path` with symlinks resolved, like [`std::fs::canonicalize`] but without the Windows
+/// `\\?\` prefix on ordinary paths, so it compares equal to the project root and to the
+/// paths the tools record.
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(strip_verbatim)
+}
+
 /// Drops the Windows `\\?\` prefix that `canonicalize` adds, when the path is otherwise
 /// ordinary.
 fn strip_verbatim(path: PathBuf) -> PathBuf {
@@ -231,6 +238,14 @@ mod tests {
         );
         let file = dir.path().join("f");
         std::fs::write(&file, "").unwrap();
+        // Files inside the project resolve under the same root, without `\\?\` on Windows.
+        assert_eq!(canonicalize(&file).unwrap(), normalized.join("f"));
+        assert!(
+            !canonicalize(&file)
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(r"\\?\")
+        );
         assert!(normalize_project_path(&file).is_err());
         assert!(normalize_project_path(&dir.path().join("missing")).is_err());
         if let Some(home) = dirs::home_dir() {

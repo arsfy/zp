@@ -995,9 +995,10 @@ struct WorkspaceScope {
 
 impl WorkspaceScope {
     fn new(root: &Path, paths: &Value) -> anyhow::Result<Self> {
-        let root = root
-            .canonicalize()
-            .context("Subagent workspace is unavailable")?;
+        // Without Windows' `\\?\` prefix: the files a subagent changes are recorded under
+        // the same paths as the main agent's.
+        let root =
+            crate::project::canonicalize(root).context("Subagent workspace is unavailable")?;
         let mut scope = Self {
             root,
             paths: Vec::new(),
@@ -1015,8 +1016,7 @@ impl WorkspaceScope {
     }
 
     fn resolve(&self, path: &str) -> anyhow::Result<PathBuf> {
-        let resolved = zp_tools::resolve_path(&self.root, path)
-            .canonicalize()
+        let resolved = crate::project::canonicalize(&zp_tools::resolve_path(&self.root, path))
             .with_context(|| format!("Cannot resolve workspace path {path}"))?;
         if !resolved.starts_with(&self.root) {
             bail!("Subagents may read only within the workspace");
@@ -1031,7 +1031,7 @@ impl WorkspaceScope {
         let mut existing = joined.as_path();
         let mut rest = Vec::new();
         let resolved = loop {
-            if let Ok(canonical) = existing.canonicalize() {
+            if let Ok(canonical) = crate::project::canonicalize(existing) {
                 break rest
                     .iter()
                     .rev()
