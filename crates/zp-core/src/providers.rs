@@ -105,7 +105,7 @@ pub fn custom_provider(def: &CustomProvider) -> anyhow::Result<Arc<dyn Provider>
             provider: def.id.clone(),
             base_url: base_url.clone(),
             reasoning: false,
-            input: vec![InputModality::Text],
+            input: vec![InputModality::Text, InputModality::Image],
             cost: ModelCost::default(),
             context_window: CUSTOM_CONTEXT_WINDOW,
             max_tokens: CUSTOM_MAX_TOKENS,
@@ -180,6 +180,7 @@ mod tests {
         register_custom_providers(&models, std::slice::from_ref(&def));
         let model = models.default_model("local").unwrap();
         assert_eq!(model.id, "qwen3-coder");
+        assert!(model.supports_images());
         assert_eq!(model.base_url, "http://localhost:11434/v1");
         assert_eq!(model.headers["X-Team"], "zp");
         assert_eq!(models.models(Some("local")).len(), 1);

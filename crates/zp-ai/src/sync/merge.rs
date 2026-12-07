@@ -331,7 +331,7 @@ impl Templates {
                             provider: provider.id().to_owned(),
                             base_url: base_url.to_owned(),
                             reasoning: false,
-                            input: vec![InputModality::Text],
+                            input: vec![InputModality::Text, InputModality::Image],
                             cost: ModelCost::default(),
                             context_window: 0,
                             max_tokens: 0,
@@ -467,11 +467,13 @@ impl Templates {
         }
         model.reasoning = entry.reasoning.unwrap_or(reasoning);
         model.thinking_level_map = map.filter(|_| model.reasoning);
+        // When neither the listing nor any catalog describes the model's modalities,
+        // allow images rather than rejecting them client-side.
         model.input = entry
             .input
             .clone()
             .or(input)
-            .unwrap_or_else(|| vec![InputModality::Text]);
+            .unwrap_or_else(|| vec![InputModality::Text, InputModality::Image]);
         let context = entry.context_window.or(context.filter(|&n| n > 0));
         let output = entry.max_tokens.or_else(|| {
             output
@@ -857,10 +859,14 @@ mod tests {
         let provider = HttpProvider::new("local", "Local", Vec::<String>::new(), Vec::new())
             .with_api_endpoint(Api::OpenAiCompletions, "http://localhost:11434/v1")
             .without_api_key();
-        let upstream = UpstreamModels::new(vec![UpstreamModel::new("qwen3:8b")]);
+        let mut text_only = UpstreamModel::new("text-only");
+        text_only.input = Some(vec![InputModality::Text]);
+        let upstream = UpstreamModels::new(vec![UpstreamModel::new("qwen3:8b"), text_only]);
         let models = resolve_models(&provider, None, Some(&upstream), &Reference::default());
-        assert_eq!(ids(&models), ["qwen3:8b"]);
+        assert_eq!(ids(&models), ["qwen3:8b", "text-only"]);
         assert_eq!(models[0].base_url, "http://localhost:11434/v1");
         assert_eq!(models[0].provider, "local");
+        assert!(models[0].supports_images());
+        assert!(!models[1].supports_images());
     }
 }
