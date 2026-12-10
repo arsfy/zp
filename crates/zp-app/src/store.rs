@@ -303,7 +303,8 @@ impl AppModels {
         };
         cx.global_mut::<Self>().sync.running = true;
         cx.refresh_windows();
-        let task = gpui_tokio::Tokio::spawn(cx, async move { cache.sync(&models, &options).await });
+        let task =
+            crate::gpui_tokio::Tokio::spawn(cx, async move { cache.sync(&models, &options).await });
         cx.spawn(async move |cx| {
             let report = task.await;
             cx.update(|cx| {

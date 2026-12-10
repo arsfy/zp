@@ -21,7 +21,6 @@ futures.workspace = true
 gpui.workspace = true
 gpui_elements.workspace = true
 gpui_platform.workspace = true
-gpui_tokio.workspace = true
 ignore.workspace = true
 notify.workspace = true
 pulldown-cmark.workspace = true

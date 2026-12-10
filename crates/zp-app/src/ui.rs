@@ -1,9 +1,10 @@
 //! Small shared UI pieces.
 
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, ElementId, Font, FontFallbacks, IntoElement,
-    MouseButton, Pixels, Render, Rgba, SharedString, Stateful, Svg, Transformation, Window, div,
-    font, prelude::*, px, radians, svg,
+    AnyElement, AnyView, App, ClickEvent, Context, DispatchPhase, Div, ElementId, Font,
+    FontFallbacks, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, Rgba,
+    SharedString, Stateful, Svg, Transformation, Window, canvas, div, font, prelude::*, px,
+    radians, svg,
 };
 
 use crate::theme::ActiveTheme;
@@ -186,7 +187,7 @@ pub fn button(
         .border_color(colors.border)
         .bg(colors.surface)
         .cursor_pointer()
-        .hover_style(|style| style.bg(colors.surface_hover))
+        .hover(|style| style.bg(colors.surface_hover))
         .child(div().child(label.into()))
         .when_some(shortcut, |this, shortcut| {
             this.child(
@@ -283,11 +284,8 @@ pub fn tooltip(
 
 const ICON_DISCLOSURE: &[u8] = include_bytes!("../../../assets/icons/chevron-right.svg");
 
-/// Fallback font families appended to UI and monospace fonts.
-///
-/// On macOS, gpui-ce's Parley text system does not include `PingFang SC` in its default
-/// fallback list and picks a Japanese font for `Han`, causing Simplified-Chinese-only
-/// characters (like `杂`) to render as `.notdef`.
+/// Fallback font families appended to UI and monospace fonts on macOS to ensure
+/// Simplified/Traditional Chinese and Japanese glyphs resolve consistently.
 pub fn default_font_fallbacks() -> Option<FontFallbacks> {
     if cfg!(target_os = "macos") {
         Some(FontFallbacks::from_fonts(vec![
@@ -299,6 +297,32 @@ pub fn default_font_fallbacks() -> Option<FontFallbacks> {
     } else {
         None
     }
+}
+
+/// Registers window-wide mouse-move and mouse-up listeners (firing even when dragging
+/// outside the parent element) via a zero-layout canvas child.
+pub fn on_window_mouse(
+    on_move: impl Fn(&MouseMoveEvent, DispatchPhase, &mut Window, &mut App) + 'static,
+    on_up: impl Fn(&MouseUpEvent, DispatchPhase, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let on_move = std::rc::Rc::new(on_move);
+    let on_up = std::rc::Rc::new(on_up);
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let on_move = on_move.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                on_move(event, phase, window, cx);
+            });
+            let on_up = on_up.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                on_up(event, phase, window, cx);
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+    .into_any_element()
 }
 
 /// The font of ordinary UI text (the platform's system font).

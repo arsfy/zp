@@ -2,7 +2,7 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement, MouseButton,
-    Render, ScrollHandle, Subscription, Window, div, prelude::*, px, rgb_to_hsla,
+    Render, ScrollHandle, Subscription, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use zp_ai::Model;
@@ -248,8 +248,8 @@ impl Render for ReviewModelPicker {
                         text_input("review-model-filter")
                             .state(self.filter.downgrade())
                             .placeholder("Filter models...")
-                            .placeholder_color(rgb_to_hsla(colors.text_muted))
-                            .caret_color(rgb_to_hsla(colors.text))
+                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                            .caret_color(gpui::Hsla::from(colors.text))
                             .px_2()
                             .py_1()
                             .w_full()
@@ -295,7 +295,7 @@ impl Render for ReviewModelPicker {
                                     .when(index == self.selected, |this| {
                                         this.bg(colors.surface_hover)
                                     })
-                                    .hover_style(|s| s.bg(colors.surface_hover))
+                                    .hover(|s| s.bg(colors.surface_hover))
                                     .child(div().w(px(12.)).flex_shrink_0().child(if current {
                                         "\u{2713}"
                                     } else {
@@ -349,7 +349,7 @@ impl Render for ReviewModelPicker {
                                 .py_1()
                                 .rounded(px(4.))
                                 .cursor_pointer()
-                                .hover_style(|s| s.bg(colors.surface_hover))
+                                .hover(|s| s.bg(colors.surface_hover))
                                 .child("Cancel")
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(ReviewModelEvent::Cancelled)),

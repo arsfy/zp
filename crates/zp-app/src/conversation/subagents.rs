@@ -357,7 +357,7 @@ impl ConversationView {
             .border_color(if shown { colors.accent } else { colors.border })
             .bg(colors.surface)
             .cursor_pointer()
-            .hover_style(|s| s.bg(colors.surface_hover))
+            .hover(|s| s.bg(colors.surface_hover))
             .child(
                 div()
                     .flex()
@@ -506,7 +506,7 @@ impl ConversationView {
                     .when(selected, |tab| tab.bg(colors.background))
                     .when(!selected, |tab| {
                         tab.text_color(colors.text_muted)
-                            .hover_style(|s| s.bg(colors.surface_hover))
+                            .hover(|s| s.bg(colors.surface_hover))
                     })
                     .children(state.map(|state| {
                         div()
@@ -530,7 +530,7 @@ impl ConversationView {
                             .text_center()
                             .rounded(px(3.))
                             .text_color(colors.text_muted)
-                            .hover_style(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                            .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -582,19 +582,21 @@ impl ConversationView {
                         }
                     },
                 ))
-                .on_mouse_move_all({
-                    let selection = selection.clone();
-                    move |event, phase, _, window, _| {
-                        if phase == DispatchPhase::Bubble {
-                            selection.extend_at(event.position, window);
+                .child(crate::ui::on_window_mouse(
+                    {
+                        let selection = selection.clone();
+                        move |event, phase, window, _| {
+                            if phase == DispatchPhase::Bubble {
+                                selection.extend_at(event.position, window);
+                            }
                         }
-                    }
-                })
-                .on_mouse_up_all(move |event, phase, _, _, _| {
-                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        selection.end_drag();
-                    }
-                })
+                    },
+                    move |event, phase, _, _| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                            selection.end_drag();
+                        }
+                    },
+                ))
                 .child(
                     div()
                         .h(px(34.))
@@ -991,7 +993,7 @@ impl ConversationView {
                     .py_1()
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .hover_style(|s| s.bg(colors.surface_hover))
+                    .hover(|s| s.bg(colors.surface_hover))
                     .child(disclosure_icon(
                         openness.value,
                         colors.text_muted,

@@ -249,7 +249,7 @@ impl ConversationView {
                 .when(enabled, |button| {
                     button
                         .cursor_pointer()
-                        .hover_style(|style| style.bg(colors.surface_hover).text_color(colors.text))
+                        .hover(|style| style.bg(colors.surface_hover).text_color(colors.text))
                 })
                 .when(!enabled, |button| button.opacity(0.4))
         };

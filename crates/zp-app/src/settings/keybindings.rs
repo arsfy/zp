@@ -49,7 +49,7 @@ impl SettingsWindow {
             cx.notify();
             return true;
         }
-        let keys = keystroke.unparse();
+        let keys = keystroke.unparse(cx.platform_info().os);
         self.stop_recording();
         self.set_shortcut(action, Some(keys), cx);
         true

@@ -1717,7 +1717,7 @@ impl ConversationView {
         self.refresh_last_row();
         self.list_state.set_follow_mode(gpui::FollowMode::Tail);
         cx.emit(ConversationEvent::StatusChanged);
-        let task = gpui_tokio::Tokio::spawn(cx, run(coding));
+        let task = crate::gpui_tokio::Tokio::spawn(cx, run(coding));
         self.run_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1807,7 +1807,7 @@ impl ConversationView {
             return;
         };
         let model = zp_core::title::title_model(&models, &model);
-        let task = gpui_tokio::Tokio::spawn(cx, async move {
+        let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
             zp_core::title::generate_title(&models, &model, &first).await
         });
         cx.spawn(async move |this, cx| {
@@ -1986,15 +1986,19 @@ impl ConversationView {
     /// Opens Settings → Providers to sign in to `provider` or enter its key (or to add a
     /// provider).
     pub(crate) fn add_api_key(&mut self, provider: Option<String>, cx: &mut Context<Self>) {
-        let Some(window) =
-            crate::settings::SettingsWindow::open_at(crate::settings::Page::Providers, cx)
-        else {
-            return;
-        };
-        let _ = window.update(cx, |view, window, cx| match provider {
-            Some(provider) => view.choose_provider(&provider, window, cx),
-            None => view.open_add_dialog(window, cx),
-        });
+        let open = crate::settings::SettingsWindow::open_at(crate::settings::Page::Providers, cx);
+        cx.spawn(async move |_, cx| {
+            let Some(window) = open.await else {
+                return;
+            };
+            cx.update(|cx| {
+                let _ = window.update(cx, |view, window, cx| match provider {
+                    Some(provider) => view.choose_provider(&provider, window, cx),
+                    None => view.open_add_dialog(window, cx),
+                });
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn select_thinking(

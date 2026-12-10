@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, FontStyle, FontWeight, HighlightStyle, IntoElement,
-    Rgba, SharedString, StrikethroughStyle, UnderlineStyle, div, prelude::*, px, rgb_to_hsla,
+    Rgba, SharedString, StrikethroughStyle, UnderlineStyle, div, prelude::*, px,
 };
 
 use super::parse::{Block, Inline};
@@ -115,7 +115,7 @@ fn render_inline(inline: &Inline, style: &MarkdownStyle, ids: &mut IdGen) -> Any
                 });
             }
             if span.link {
-                highlight.color = Some(rgb_to_hsla(style.link));
+                highlight.color = Some(gpui::Hsla::from(style.link));
                 highlight.underline = Some(UnderlineStyle {
                     thickness: px(1.),
                     color: None,
@@ -259,7 +259,7 @@ fn code_block(
                     div()
                         .id(ids.next())
                         .cursor_pointer()
-                        .hover_style(|s| s.text_color(style.text))
+                        .hover(|s| s.text_color(style.text))
                         .child("Copy")
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ColorExt as _, Context, DismissEvent, Entity,
-    EventEmitter, Focusable as _, FontWeight, IntoElement, Pixels, Point, PromptLevel, Render,
-    Rgba, SharedString, Subscription, Task, UniformListScrollHandle, Window, anchored, deferred,
-    div, prelude::*, px, rgb_to_hsla, svg, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter,
+    Focusable as _, FontWeight, IntoElement, Pixels, Point, PromptLevel, Render, Rgba,
+    SharedString, Subscription, Task, UniformListScrollHandle, Window, anchored, deferred, div,
+    prelude::*, px, svg, uniform_list,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage, TextChanged, text_area, text_input,
@@ -654,7 +654,7 @@ impl GitPanel {
         let amend = self.options.amend;
         self.busy = Some(Operation::Other("Writing message…"));
         self.notice = None;
-        let task = gpui_tokio::Tokio::spawn(cx, async move {
+        let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
             zp_core::commit_message::generate_commit_message(models, &dir, &model, amend).await
         });
         self.generating = Some(cx.spawn(async move |this, cx| {
@@ -1282,7 +1282,7 @@ impl GitPanel {
                 } else {
                     colors.text_muted
                 })
-                .hover_style(|s| s.text_color(colors.text))
+                .hover(|s| s.text_color(colors.text))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
         };
@@ -1330,7 +1330,7 @@ impl GitPanel {
                     .gap_1p5()
                     .cursor_pointer()
                     .text_color(colors.text_muted)
-                    .hover_style(|s| s.text_color(colors.text))
+                    .hover(|s| s.text_color(colors.text))
                     .child("± View Diff")
                     .child(stats(added, removed, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.open_all(cx))),
@@ -1417,7 +1417,7 @@ impl GitPanel {
             .cursor_pointer()
             .text_size(px(12.))
             .text_color(colors.text_muted)
-            .hover_style(|s| s.bg(colors.surface_hover))
+            .hover(|s| s.bg(colors.surface_hover))
             .child(
                 svg()
                     .data(if open {
@@ -1511,7 +1511,7 @@ impl GitPanel {
             .px_3()
             .h(px(ROW_HEIGHT))
             .cursor_pointer()
-            .hover_style(|s| s.bg(colors.surface_hover))
+            .hover(|s| s.bg(colors.surface_hover))
             .child(status_badge(status, cx))
             .child(
                 div()
@@ -1549,11 +1549,11 @@ impl GitPanel {
                             .id(("discard", index))
                             .debug_selector(move || format!("git-discard-{index}"))
                             .invisible()
-                            .group_hover_style(group, |s| s.visible())
+                            .group_hover(group, |s| s.visible())
                             .flex_shrink_0()
                             .p_0p5()
                             .rounded(px(3.))
-                            .hover_style(|s| s.bg(colors.background))
+                            .hover(|s| s.bg(colors.background))
                             .tooltip(tooltip("Discard changes"))
                             .child(
                                 svg()
@@ -1631,7 +1631,7 @@ impl GitPanel {
                     .py_0p5()
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .hover_style(|s| s.bg(colors.surface_hover))
+                    .hover(|s| s.bg(colors.surface_hover))
                     .tooltip(tooltip("Switch or create a branch"))
                     .child(
                         svg()
@@ -1704,7 +1704,7 @@ impl GitPanel {
                 .p_1()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .tooltip(tooltip(label))
                 .child(svg().data(icon).size(px(14.)).text_color(colors.text_muted))
         };
@@ -1723,9 +1723,9 @@ impl GitPanel {
                             text_area("git-commit-message")
                                 .state(self.message.downgrade())
                                 .placeholder(SharedString::from(placeholder))
-                                .placeholder_color(rgb_to_hsla(colors.text_muted))
-                                .caret_color(rgb_to_hsla(colors.text))
-                                .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+                                .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                                .caret_color(gpui::Hsla::from(colors.text))
+                                .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                                 .w_full()
                                 .when(maximized, |this| this.h_full())
                                 .when(!maximized, |this| this.min_h(px(96.)).max_h(px(220.)))
@@ -1862,7 +1862,7 @@ impl GitPanel {
                 .p_1()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .tooltip(tooltip(label))
                 .child(svg().data(icon).size(px(14.)).text_color(colors.text_muted))
         };
@@ -1957,7 +1957,7 @@ impl GitPanel {
             .px_3()
             .py_1()
             .cursor_pointer()
-            .hover_style(|s| s.bg(colors.surface_hover))
+            .hover(|s| s.bg(colors.surface_hover))
             .child(
                 div()
                     .flex()
@@ -2031,7 +2031,7 @@ impl GitPanel {
                 .py_1()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(
                     div()
                         .flex()
@@ -2065,7 +2065,7 @@ impl GitPanel {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .text_color(colors.accent)
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(format!("+ Create branch “{name}”"))
                 .on_click(cx.listener(move |this, _, _, cx| this.create_branch(name.clone(), cx)))
         });
@@ -2090,8 +2090,8 @@ impl GitPanel {
                     text_input("git-branch-filter")
                         .state(picker.filter.downgrade())
                         .placeholder("Switch to or create a branch…")
-                        .placeholder_color(rgb_to_hsla(colors.text_muted))
-                        .caret_color(rgb_to_hsla(colors.text))
+                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                        .caret_color(gpui::Hsla::from(colors.text))
                         .w_full()
                         .px_2()
                         .py_1()
@@ -2307,8 +2307,7 @@ fn checkbox(
         .when(state.dimmed, |this| this.opacity(0.5))
         .when(!state.dimmed, |this| {
             let hover = colors.text_muted;
-            this.cursor_pointer()
-                .hover_style(move |s| s.border_color(hover))
+            this.cursor_pointer().hover(move |s| s.border_color(hover))
         })
 }
 
@@ -2329,7 +2328,7 @@ fn split_button(
             .flex()
             .items_center()
             .when(!state.dimmed, |this| {
-                this.cursor_pointer().hover_style(|s| s.bg(colors.border))
+                this.cursor_pointer().hover(|s| s.bg(colors.border))
             })
     };
     div()

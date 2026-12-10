@@ -20,12 +20,11 @@ zp-mcp = { path = "crates/zp-mcp" }
 zp-session = { path = "crates/zp-session" }
 zp-tools = { path = "crates/zp-tools" }
 
-# GPUI Community Edition, pinned to a specific revision because the API moves fast.
-# The library crate is published as `gpui-ce` but its lib name is `gpui`.
-gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98" }
-gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98", features = ["font-kit", "wayland", "x11"] }
-gpui_elements = { package = "gpui_ce_elements", git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98" }
-gpui_tokio = { package = "gpui_ce_tokio", git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98" }
+# Official GPUI, pinned to a specific revision because the API moves fast.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "94babd9d69f9efda955c070fe2022416ce93183b" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "94babd9d69f9efda955c070fe2022416ce93183b", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+# Local editable text crate (originated from gpui-ce's gpui_elements; see its README).
+gpui_elements = { package = "gpui_ce_elements", path = "third_party/gpui_ce_elements" }
 
 # Common
 alacritty_terminal = "0.26"
@@ -65,6 +64,3 @@ unsafe_code = "deny"
 dbg_macro = "warn"
 todo = "warn"
 
-# gpui-ce's text input with a local fix for IME window placement (see the README there).
-[patch."https://github.com/gpui-ce/gpui-ce"]
-gpui_ce_elements = { path = "third_party/gpui_ce_elements" }

@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, App, AppContext as _, ColorExt as _, Context, ElementId, Entity, Focusable as _,
-    FontWeight, IntoElement, Rgba, Window, div, prelude::*, px, rgb_to_hsla,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight,
+    IntoElement, Rgba, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use zp_core::diff::{DEFAULT_CONTEXT, FileDiff};
@@ -328,13 +328,20 @@ impl ConversationView {
                 return;
             }
             if policy.review_backend == zp_core::permissions::ReviewBackend::Jev {
-                if let Some(settings) =
-                    crate::settings::SettingsWindow::open_at(crate::settings::Page::Permissions, cx)
-                {
-                    settings
-                        .update(cx, |this, _, cx| this.open_jev_configuration(cx))
-                        .ok();
-                }
+                let open = crate::settings::SettingsWindow::open_at(
+                    crate::settings::Page::Permissions,
+                    cx,
+                );
+                cx.spawn(async move |_, cx| {
+                    if let Some(settings) = open.await {
+                        cx.update(|cx| {
+                            settings
+                                .update(cx, |this, _, cx| this.open_jev_configuration(cx))
+                                .ok();
+                        });
+                    }
+                })
+                .detach();
                 return;
             }
             let current = policy.review_model.clone();
@@ -401,7 +408,7 @@ impl ConversationView {
                     .py_1()
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .hover_style(|s| s.bg(colors.surface_hover))
+                    .hover(|s| s.bg(colors.surface_hover))
                     .when_some(mode_color, |this, color| this.text_color(color))
                     .child(
                         render::picker_checkmark(
@@ -491,7 +498,7 @@ impl ConversationView {
                 .text_size(px(12.))
                 .border_1()
                 .border_color(colors.border)
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(label)
         };
         let id = call_id.to_owned();
@@ -608,8 +615,8 @@ impl ConversationView {
                         text_input(ElementId::Name(format!("deny-reason-{call_id}").into()))
                             .state(approval.reason.downgrade())
                             .placeholder("Reason for denying (optional, sent to the agent)")
-                            .placeholder_color(rgb_to_hsla(colors.text_muted))
-                            .caret_color(rgb_to_hsla(colors.text))
+                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                            .caret_color(gpui::Hsla::from(colors.text))
                             .w_full()
                             .px_2()
                             .py_1()

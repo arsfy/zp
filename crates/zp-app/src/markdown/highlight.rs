@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use futures::StreamExt as _;
-use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, UnderlineStyle, px, rgb_to_hsla};
+use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, UnderlineStyle, px};
 use syntect::highlighting::{
     FontStyle as ThemeFontStyle, HighlightIterator, HighlightState, Highlighter, Theme,
 };
@@ -301,7 +301,7 @@ pub(crate) fn to_highlight(
 }
 
 fn to_hsla(color: syntect::highlighting::Color) -> Hsla {
-    rgb_to_hsla(gpui::rgba(u32::from_be_bytes([
+    gpui::Hsla::from(gpui::rgba(u32::from_be_bytes([
         color.r, color.g, color.b, color.a,
     ])))
 }

@@ -1,4 +1,3 @@
-//! Element library written alongside gpui to be as unopinionated as possible while still providing fundamental components.
+//! Editable text element adapted to official GPUI (`zed-industries/gpui`).
 
 pub mod editable_text;
-pub mod switch;

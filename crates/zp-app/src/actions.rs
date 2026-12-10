@@ -3,8 +3,11 @@
 //! Key bindings use `secondary`, which is cmd on macOS and ctrl on Linux / Windows.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::{
+    Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, OperatingSystem, actions,
+};
 use gpui_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, Enter, default_bindings};
 
 use crate::store::AppStore;
@@ -117,7 +120,26 @@ pub struct Shortcut {
     pub action: &'static str,
     pub default: &'static str,
     pub context: Option<&'static str>,
-    bind: fn(&str, Option<&str>) -> KeyBinding,
+    bind: fn(&str, Option<&str>, &App) -> KeyBinding,
+}
+
+pub fn host_os() -> OperatingSystem {
+    if cfg!(target_os = "macos") {
+        OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        OperatingSystem::Windows
+    } else {
+        OperatingSystem::Linux
+    }
+}
+
+fn bind_key<A: Action>(keys: &str, action: A, context: Option<&str>, cx: &App) -> KeyBinding {
+    let predicate = context.map(|ctx| {
+        Rc::new(
+            KeyBindingContextPredicate::parse(ctx).expect("valid key binding context predicate"),
+        )
+    });
+    KeyBinding::load(keys, Box::new(action), predicate, false, None, cx).expect("valid key binding")
 }
 
 macro_rules! shortcut {
@@ -127,7 +149,7 @@ macro_rules! shortcut {
             action: concat!("zp::", stringify!($action)),
             default: $default,
             context: $context,
-            bind: |keys, context| KeyBinding::new(keys, $action, context),
+            bind: |keys, context, cx| bind_key(keys, $action, context, cx),
         }
     };
 }
@@ -179,10 +201,11 @@ pub fn shortcuts() -> Vec<Shortcut> {
 
 /// Whether every keystroke of `keys` parses.
 pub fn valid_keystrokes(keys: &str) -> bool {
+    let os = host_os();
     !keys.trim().is_empty()
         && keys
             .split_whitespace()
-            .all(|key| gpui::Keystroke::parse(key).is_ok())
+            .all(|key| gpui::Keystroke::parse_with_os(key, os).is_ok())
 }
 
 /// The keystrokes of shortcut `action` with the user's override (`None`: unbound).
@@ -248,181 +271,217 @@ pub fn bind_keys(cx: &mut App) {
     // shortcuts for the next / previous tab work too.
     for index in 0..9 {
         let target = if index == 8 { usize::MAX } else { index };
-        cx.bind_keys([KeyBinding::new(
+        cx.bind_keys([bind_key(
             &format!("secondary-{}", index + 1),
             ActivateTab(target),
             Some(PROJECT_CONTEXT),
+            cx,
         )]);
     }
     if cfg!(target_os = "macos") {
         cx.bind_keys([
-            KeyBinding::new("cmd-shift-]", NextTab, Some(PROJECT_CONTEXT)),
-            KeyBinding::new("cmd-shift-[", PreviousTab, Some(PROJECT_CONTEXT)),
-            KeyBinding::new("cmd-shift-left", EditorSelectLineStart, Some("Editor")),
-            KeyBinding::new("cmd-shift-right", EditorSelectLineEnd, Some("Editor")),
+            bind_key("cmd-shift-]", NextTab, Some(PROJECT_CONTEXT), cx),
+            bind_key("cmd-shift-[", PreviousTab, Some(PROJECT_CONTEXT), cx),
+            bind_key("cmd-shift-left", EditorSelectLineStart, Some("Editor"), cx),
+            bind_key("cmd-shift-right", EditorSelectLineEnd, Some("Editor"), cx),
         ]);
     } else {
         cx.bind_keys([
-            KeyBinding::new("ctrl-pagedown", NextTab, Some(PROJECT_CONTEXT)),
-            KeyBinding::new("ctrl-pageup", PreviousTab, Some(PROJECT_CONTEXT)),
+            bind_key("ctrl-pagedown", NextTab, Some(PROJECT_CONTEXT), cx),
+            bind_key("ctrl-pageup", PreviousTab, Some(PROJECT_CONTEXT), cx),
         ]);
     }
     // Text fields first, so the more specific bindings below override them.
-    cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
+    cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT), cx));
     cx.bind_keys([
-        KeyBinding::new(
+        bind_key(
             "secondary-c",
             gpui_elements::editable_text::actions::Copy,
             Some("Conversation"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "secondary-a",
             gpui_elements::editable_text::actions::SelectAll,
             Some("Conversation"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "secondary-c",
             gpui_elements::editable_text::actions::Copy,
             Some("DiffView"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "secondary-a",
             gpui_elements::editable_text::actions::SelectAll,
             Some("DiffView"),
+            cx,
         ),
-        KeyBinding::new("shift-enter", Enter, Some(COMPOSER_INPUT)),
-        KeyBinding::new("enter", SubmitEdit, Some(MESSAGE_EDITOR_INPUT)),
-        KeyBinding::new("shift-enter", Enter, Some(MESSAGE_EDITOR_INPUT)),
-        KeyBinding::new("escape", CancelEdit, Some(MESSAGE_EDITOR_INPUT)),
-        KeyBinding::new("escape", StopRun, Some(COMPOSER_INPUT)),
-        KeyBinding::new(
+        bind_key("shift-enter", Enter, Some(COMPOSER_INPUT), cx),
+        bind_key("enter", SubmitEdit, Some(MESSAGE_EDITOR_INPUT), cx),
+        bind_key("shift-enter", Enter, Some(MESSAGE_EDITOR_INPUT), cx),
+        bind_key("escape", CancelEdit, Some(MESSAGE_EDITOR_INPUT), cx),
+        bind_key("escape", StopRun, Some(COMPOSER_INPUT), cx),
+        bind_key(
             "enter",
             TerminalFindNext,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "shift-enter",
             TerminalFindPrevious,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "f3",
             TerminalFindNext,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "shift-f3",
             TerminalFindPrevious,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "escape",
             TerminalCloseSearch,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "secondary-g",
             TerminalFindNext,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "secondary-shift-g",
             TerminalFindPrevious,
             Some("TerminalSearch > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "down",
             CompletionNext,
             Some("ReviewModelPicker > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "up",
             CompletionPrevious,
             Some("ReviewModelPicker > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "enter",
             AcceptCompletion,
             Some("ReviewModelPicker > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "escape",
             CloseCompletion,
             Some("ReviewModelPicker > EditableText"),
+            cx,
         ),
-        KeyBinding::new("down", SelectNextSession, Some(SESSION_SEARCH_INPUT)),
-        KeyBinding::new("up", SelectPreviousSession, Some(SESSION_SEARCH_INPUT)),
-        KeyBinding::new("enter", OpenSelectedSession, Some(SESSION_SEARCH_INPUT)),
-        KeyBinding::new("escape", ClearSessionSearch, Some(SESSION_SEARCH_INPUT)),
-        KeyBinding::new("enter", ConfirmRename, Some(RENAME_INPUT)),
-        KeyBinding::new("escape", CancelRename, Some(RENAME_INPUT)),
-        KeyBinding::new("escape", DismissMenu, Some("ContextMenu")),
-        KeyBinding::new("escape", CloseDiff, Some("DiffView")),
-        KeyBinding::new("escape", CloseDiff, Some("DiffView > Editor")),
-        KeyBinding::new("secondary-s", SaveFile, Some("Editor")),
-        KeyBinding::new("shift-tab", EditorOutdent, Some("Editor")),
-        KeyBinding::new("pageup", EditorPageUp, Some("Editor")),
-        KeyBinding::new("pagedown", EditorPageDown, Some("Editor")),
-        KeyBinding::new("shift-pageup", EditorSelectPageUp, Some("Editor")),
-        KeyBinding::new("shift-pagedown", EditorSelectPageDown, Some("Editor")),
-        KeyBinding::new(
+        bind_key("down", SelectNextSession, Some(SESSION_SEARCH_INPUT), cx),
+        bind_key("up", SelectPreviousSession, Some(SESSION_SEARCH_INPUT), cx),
+        bind_key("enter", OpenSelectedSession, Some(SESSION_SEARCH_INPUT), cx),
+        bind_key("escape", ClearSessionSearch, Some(SESSION_SEARCH_INPUT), cx),
+        bind_key("enter", ConfirmRename, Some(RENAME_INPUT), cx),
+        bind_key("escape", CancelRename, Some(RENAME_INPUT), cx),
+        bind_key("escape", DismissMenu, Some("ContextMenu"), cx),
+        bind_key("escape", CloseDiff, Some("DiffView"), cx),
+        bind_key("escape", CloseDiff, Some("DiffView > Editor"), cx),
+        bind_key("secondary-s", SaveFile, Some("Editor"), cx),
+        bind_key("shift-tab", EditorOutdent, Some("Editor"), cx),
+        bind_key("pageup", EditorPageUp, Some("Editor"), cx),
+        bind_key("pagedown", EditorPageDown, Some("Editor"), cx),
+        bind_key("shift-pageup", EditorSelectPageUp, Some("Editor"), cx),
+        bind_key("shift-pagedown", EditorSelectPageDown, Some("Editor"), cx),
+        bind_key(
             "home",
             gpui_elements::editable_text::actions::NavLineStart,
             Some("Editor"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "end",
             gpui_elements::editable_text::actions::NavLineEnd,
             Some("Editor"),
+            cx,
         ),
-        KeyBinding::new("shift-home", EditorSelectLineStart, Some("Editor")),
-        KeyBinding::new("shift-end", EditorSelectLineEnd, Some("Editor")),
-        KeyBinding::new("enter", DenyToolCall, Some("ApprovalReason > EditableText")),
-        KeyBinding::new(
+        bind_key("shift-home", EditorSelectLineStart, Some("Editor"), cx),
+        bind_key("shift-end", EditorSelectLineEnd, Some("Editor"), cx),
+        bind_key(
+            "enter",
+            DenyToolCall,
+            Some("ApprovalReason > EditableText"),
+            cx,
+        ),
+        bind_key(
             "enter",
             SubmitAnswers,
             Some("QuestionAnswer > EditableText"),
+            cx,
         ),
-        KeyBinding::new(
+        bind_key(
             "secondary-enter",
             CommitChanges,
             Some("CommitMessage > EditableText"),
+            cx,
         ),
-        KeyBinding::new("enter", ConfirmBranch, Some("BranchPicker > EditableText")),
-        KeyBinding::new("escape", ClosePicker, Some("BranchPicker > EditableText")),
-        KeyBinding::new("]", NextDiffFile, Some("DiffViewReadOnly")),
-        KeyBinding::new("[", PreviousDiffFile, Some("DiffViewReadOnly")),
-        KeyBinding::new("alt-]", NextDiffFile, Some("DiffView")),
-        KeyBinding::new("alt-[", PreviousDiffFile, Some("DiffView")),
-        KeyBinding::new("escape", CancelRecording, Some("Keybindings")),
-        KeyBinding::new("down", CompletionNext, Some(COMPLETION_INPUT)),
-        KeyBinding::new("up", CompletionPrevious, Some(COMPLETION_INPUT)),
-        KeyBinding::new("tab", AcceptCompletion, Some(COMPLETION_INPUT)),
-        KeyBinding::new("escape", CloseCompletion, Some(COMPLETION_INPUT)),
-        KeyBinding::new("down", CompletionNext, Some(PALETTE_INPUT)),
-        KeyBinding::new("up", CompletionPrevious, Some(PALETTE_INPUT)),
-        KeyBinding::new("enter", AcceptCompletion, Some(PALETTE_INPUT)),
-        KeyBinding::new("escape", CloseCompletion, Some(PALETTE_INPUT)),
-        KeyBinding::new("escape", CloseCompletion, Some("ProviderDialog")),
-        KeyBinding::new(
+        bind_key(
+            "enter",
+            ConfirmBranch,
+            Some("BranchPicker > EditableText"),
+            cx,
+        ),
+        bind_key(
+            "escape",
+            ClosePicker,
+            Some("BranchPicker > EditableText"),
+            cx,
+        ),
+        bind_key("]", NextDiffFile, Some("DiffViewReadOnly"), cx),
+        bind_key("[", PreviousDiffFile, Some("DiffViewReadOnly"), cx),
+        bind_key("alt-]", NextDiffFile, Some("DiffView"), cx),
+        bind_key("alt-[", PreviousDiffFile, Some("DiffView"), cx),
+        bind_key("escape", CancelRecording, Some("Keybindings"), cx),
+        bind_key("down", CompletionNext, Some(COMPLETION_INPUT), cx),
+        bind_key("up", CompletionPrevious, Some(COMPLETION_INPUT), cx),
+        bind_key("tab", AcceptCompletion, Some(COMPLETION_INPUT), cx),
+        bind_key("escape", CloseCompletion, Some(COMPLETION_INPUT), cx),
+        bind_key("down", CompletionNext, Some(PALETTE_INPUT), cx),
+        bind_key("up", CompletionPrevious, Some(PALETTE_INPUT), cx),
+        bind_key("enter", AcceptCompletion, Some(PALETTE_INPUT), cx),
+        bind_key("escape", CloseCompletion, Some(PALETTE_INPUT), cx),
+        bind_key("escape", CloseCompletion, Some("ProviderDialog"), cx),
+        bind_key(
             "enter",
             AcceptCompletion,
             Some("ApiKeyInput > EditableText"),
+            cx,
         ),
     ]);
     for shortcut in shortcuts() {
         let Some(keys) = shortcut_keys(shortcut.action, cx) else {
             continue;
         };
-        cx.bind_keys([(shortcut.bind)(&keys, shortcut.context)]);
+        cx.bind_keys([(shortcut.bind)(&keys, shortcut.context, cx)]);
     }
     // The model picker opens inside the composer, so `Composer > EditableText` (Send
     // Message) matches its filter at the same depth; on a tie the later binding wins.
     cx.bind_keys([
-        KeyBinding::new("enter", PickSelectedModel, Some(MODEL_FILTER_INPUT)),
-        KeyBinding::new("down", SelectNextModel, Some(MODEL_FILTER_INPUT)),
-        KeyBinding::new("up", SelectPreviousModel, Some(MODEL_FILTER_INPUT)),
-        KeyBinding::new("escape", ClosePicker, Some(MODEL_FILTER_INPUT)),
+        bind_key("enter", PickSelectedModel, Some(MODEL_FILTER_INPUT), cx),
+        bind_key("down", SelectNextModel, Some(MODEL_FILTER_INPUT), cx),
+        bind_key("up", SelectPreviousModel, Some(MODEL_FILTER_INPUT), cx),
+        bind_key("escape", ClosePicker, Some(MODEL_FILTER_INPUT), cx),
     ]);
     set_menus(cx);
 }
@@ -522,7 +581,7 @@ fn app_menus(cx: &App) -> Vec<Menu> {
 }
 
 fn show_about(_: &About, cx: &mut App) {
-    crate::settings::SettingsWindow::open_at(crate::settings::Page::About, cx);
+    crate::settings::SettingsWindow::open_at(crate::settings::Page::About, cx).detach();
 }
 
 #[cfg(test)]
@@ -573,9 +632,7 @@ mod tests {
     fn dock_new_window_opens_a_welcome_window(cx: &mut TestAppContext) {
         let _data = setup(cx, None);
         let (_dir, project) = project_dir();
-        cx.update(|cx| workspace::open_project(&project, None, cx))
-            .unwrap();
-        cx.run_until_parked();
+        crate::tests::open_project_sync(cx, &project, None).unwrap();
         let item = dock_menu().pop().unwrap();
         assert!(matches!(&item, MenuItem::Action { name, action, .. }
             if name == "New Window" && action.as_any().is::<NewWindow>()));
@@ -598,8 +655,7 @@ mod tests {
             state.touch_recent(path);
         }
         let data = setup(cx, Some(state));
-        cx.update(workspace::open_welcome).unwrap();
-        cx.run_until_parked();
+        crate::tests::open_welcome_sync(cx).unwrap();
         cx.update(|cx| {
             assert!(recent_paths(&dock_menu()).is_empty());
             if cfg!(target_os = "macos") {
@@ -637,9 +693,9 @@ mod tests {
         );
         assert_eq!(cx.update(|cx| Workspaces::open_projects(cx).len()), 2);
         assert_eq!(saved_state(cx, &data).recent_projects[0].path, a);
-        let welcome = cx.update(|cx| workspace::open_welcome(cx).unwrap());
+        let welcome = crate::tests::open_welcome_sync(cx).unwrap();
         welcome
-            .update(cx, |_, window, _| window.activate())
+            .update(cx, |_, window, _| window.activate_window())
             .unwrap();
         cx.run_until_parked();
         let item = cx.update(|cx| recent_menu(cx).items.remove(0));
@@ -669,9 +725,8 @@ mod tests {
         std::fs::create_dir(&project).unwrap();
         cx.update(|cx| {
             AppStore::update(cx, |state| state.touch_recent(&project));
-            workspace::open_welcome(cx).unwrap();
         });
-        cx.run_until_parked();
+        crate::tests::open_welcome_sync(cx).unwrap();
         let item = cx.update(|cx| recent_menu(cx).items.remove(0));
         std::fs::remove_dir(&project).unwrap();
         dispatch(item, cx);

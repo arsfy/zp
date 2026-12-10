@@ -184,7 +184,10 @@ mod tests {
     use super::*;
 
     fn esc(keys: &str, app_cursor: bool) -> Option<String> {
-        to_esc(&Keystroke::parse(keys).unwrap(), app_cursor)
+        to_esc(
+            &Keystroke::parse_with_os(keys, crate::actions::host_os()).unwrap(),
+            app_cursor,
+        )
     }
 
     #[test]

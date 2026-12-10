@@ -14,11 +14,7 @@ use crate::tests::project_dir;
 use crate::tests_conversation::{active, open, setup_models, tab_count, wait_until};
 
 fn settings_window(page: Page, cx: &mut TestAppContext) -> WindowHandle<SettingsWindow> {
-    let window = cx
-        .update(|cx| SettingsWindow::open_at(page, cx))
-        .expect("the settings window opens");
-    cx.run_until_parked();
-    window
+    crate::tests::open_settings_sync(cx, page).expect("the settings window opens")
 }
 
 fn saved(data: &tempfile::TempDir) -> Settings {

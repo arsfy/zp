@@ -244,7 +244,6 @@ pub fn build_text_runs(
             background_color: None,
             underline: None,
             strikethrough: None,
-            letter_spacing: None,
         }];
     }
     if highlights.is_empty() {
@@ -255,7 +254,6 @@ pub fn build_text_runs(
             background_color: None,
             underline: None,
             strikethrough: None,
-            letter_spacing: None,
         }];
     }
 
@@ -276,7 +274,6 @@ pub fn build_text_runs(
                 background_color: None,
                 underline: None,
                 strikethrough: None,
-                letter_spacing: None,
             });
         }
         let mut font = base_font.clone();
@@ -293,7 +290,6 @@ pub fn build_text_runs(
             background_color: hl.background_color,
             underline: hl.underline,
             strikethrough: hl.strikethrough,
-            letter_spacing: None,
         });
         cursor = end;
     }
@@ -305,7 +301,6 @@ pub fn build_text_runs(
             background_color: None,
             underline: None,
             strikethrough: None,
-            letter_spacing: None,
         });
     }
     runs

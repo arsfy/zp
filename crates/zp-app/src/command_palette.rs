@@ -2,7 +2,7 @@
 
 use gpui::{
     Action, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, Render, Window, div, prelude::*, px, rgb_to_hsla,
+    Focusable, IntoElement, Render, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 
@@ -160,8 +160,8 @@ impl Render for CommandPalette {
                 text_input("palette-filter")
                     .state(self.filter.downgrade())
                     .placeholder("Type a command…")
-                    .placeholder_color(rgb_to_hsla(colors.text_muted))
-                    .caret_color(rgb_to_hsla(colors.text))
+                    .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                    .caret_color(gpui::Hsla::from(colors.text))
                     .w_full()
                     .px_3()
                     .py_2()
@@ -204,7 +204,7 @@ impl Render for CommandPalette {
                                     .when(row == self.selected, |this| {
                                         this.bg(colors.surface_hover)
                                     })
-                                    .hover_style(|s| s.bg(colors.surface_hover))
+                                    .hover(|s| s.bg(colors.surface_hover))
                                     .child(label)
                                     .children(keys.map(|keys| {
                                         div()

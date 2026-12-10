@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, ColorExt as _, Context, DragMoveEvent, Entity, EntityId, IntoElement, SharedString,
-    Window, div, prelude::*, px, relative, rgb_to_hsla,
+    AnyElement, Context, DragMoveEvent, Entity, EntityId, IntoElement, SharedString, Window, div,
+    prelude::*, px, relative,
 };
 use zp_core::panes::{PaneId, PaneNode, SplitAxis, SplitDirection};
 
@@ -373,9 +373,9 @@ impl ProjectWindow {
         let highlight = drop.map(|zone| {
             div()
                 .absolute()
-                .bg(rgb_to_hsla(colors.accent).opacity(0.18))
+                .bg(gpui::Hsla::from(colors.accent).opacity(0.18))
                 .border_2()
-                .border_color(rgb_to_hsla(colors.accent).opacity(0.6))
+                .border_color(gpui::Hsla::from(colors.accent).opacity(0.6))
                 .map(|this| match zone {
                     PaneDrop::Center => this.top_0().bottom_0().left_0().right_0(),
                     PaneDrop::Split(SplitDirection::Left) => {

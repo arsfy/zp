@@ -32,7 +32,7 @@ pub(crate) fn setup_models(
     let data = setup(cx, None);
     let providers: Vec<FauxProvider> = providers.iter().map(|p| (*p).clone()).collect();
     cx.update(|cx| {
-        gpui_tokio::init(cx);
+        crate::gpui_tokio::init(cx);
         let mut models = Models::new();
         for provider in providers {
             models.set_provider(Arc::new(provider));
@@ -79,11 +79,7 @@ pub(crate) fn wait_until(
 }
 
 pub(crate) fn open(cx: &mut TestAppContext, project: &Path) -> WindowHandle<ProjectWindow> {
-    let window = cx
-        .update(|cx| workspace::open_project(project, None, cx))
-        .unwrap();
-    cx.run_until_parked();
-    window
+    crate::tests::open_project_sync(cx, project, None).unwrap()
 }
 
 pub(crate) fn active(
@@ -558,6 +554,9 @@ fn sidebar_shows_a_new_session_while_its_first_run_is_pending(cx: &mut TestAppCo
     wait_until(cx, |cx| {
         conversation.read_with(cx, |view, _| !view.pending_questions().is_empty())
     });
+    // Let the event pump's frame-coalescing timer deliver the `MessageEnd` batch.
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
     let path = conversation
         .read_with(cx, |view, _| {
             assert!(view.is_running());
@@ -935,7 +934,7 @@ fn conversations_open_without_any_api_key(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let _data = setup(cx, None);
     cx.update(|cx| {
-        gpui_tokio::init(cx);
+        crate::gpui_tokio::init(cx);
         let models = Models::builtin().with_env(Arc::new(|_| None));
         AppModels::set(models, false, cx);
     });
@@ -1204,7 +1203,7 @@ fn ime_composition_has_bounds_before_the_next_frame(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn scrolling_up_while_a_reply_streams_stays_put(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext};
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, VisualTestContext};
 
     let faux = FauxProvider::default().with_chunk_delay(Duration::from_millis(300));
     let long: String = (1..=300)
@@ -1233,11 +1232,12 @@ fn scrolling_up_while_a_reply_streams_stays_put(cx: &mut TestAppContext) {
 
     // Scroll up into the reply.
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: point(px(600.), px(300.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(400.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     visual.run_until_parked();
     let (scrolled, following) = conversation.read_with(&visual, |view, _| view.transcript_scroll());
@@ -1269,6 +1269,9 @@ fn hiding_a_running_session_asks_before_stopping_and_closing_its_tab(cx: &mut Te
     wait_until(cx, |cx| {
         conversation.read_with(cx, |view, _| !view.pending_questions().is_empty())
     });
+    // Let the event pump's frame-coalescing timer deliver the `MessageEnd` batch.
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
     let sessions = |cx: &mut TestAppContext| {
         window
             .update(cx, |view, _, cx| view.visible_sessions(cx))

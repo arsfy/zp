@@ -1,13 +1,19 @@
 use crate::editable_text::{
-    StringStorage, TextBoundary, UnicodeTextStorage, actions::EditableTextActionHandler,
-    caret::CaretNotify, history::EditableTextHistory, layout::EditableTextLayoutResult,
+    StringStorage, TextBoundary, UnicodeTextStorage,
+    actions::EditableTextActionHandler,
+    caret::CaretNotify,
+    compat::{
+        CaretAffinity, CaretPosition, CaretSelection, CaretSelectionMovement, ShapedText,
+        TextDirection as Direction, TextMovement, TextSelectionKind, point_is_nearly_eq,
+        str_contains_range, utf16_to_utf8_offset,
+    },
+    history::EditableTextHistory,
+    layout::EditableTextLayoutResult,
 };
 use gpui::{
-    App, Bounds, CaretAffinity, CaretPosition, CaretSelection, CaretSelectionMovement,
-    ClipboardItem, Context, ElementId, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, NavigationDirection, Pixels, Point, ShapedText, Subscription,
-    TextDirection as Direction, TextMovement, TextRangeExt, TextSelectionKind, UTF16Selection,
-    Window, point, utf16_to_utf8_offset,
+    App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, NavigationDirection, Pixels, Point, ScrollHandle, Subscription,
+    UTF16Selection, Window, point,
 };
 use std::{borrow::Cow, ops::Range};
 
@@ -74,6 +80,7 @@ pub struct EditableTextState {
     history: Option<EditableTextHistory>,
     accessibility_text_metrics: AccessibilityTextMetrics,
 
+    pub(super) scroll_handle: ScrollHandle,
     pub(super) layout_data: EditableTextLayoutResult,
 }
 
@@ -167,6 +174,7 @@ impl EditableTextState {
             history: Some(EditableTextHistory::default()),
             accessibility_text_metrics,
 
+            scroll_handle: ScrollHandle::new(),
             layout_data: EditableTextLayoutResult::default(),
         }
     }
@@ -323,11 +331,8 @@ impl EditableTextState {
         let mut text_to_insert = Cow::Borrowed(text_to_insert);
 
         if !self.layout_data.supports_multiline {
-            text_to_insert = Cow::Owned(
-                text_to_insert
-                    .replace(['\n', '\r'], "")
-                    .replace('\t', " "),
-            );
+            text_to_insert =
+                Cow::Owned(text_to_insert.replace(['\n', '\r'], "").replace('\t', " "));
         } else if text_to_insert.contains(['\t', '\r']) {
             text_to_insert = Cow::Owned(
                 text_to_insert
@@ -414,12 +419,12 @@ impl EditableTextState {
             (NavigationDirection::Back, TextBoundary::Cluster) => {
                 return document
                     .logical_cluster_before(caret)
-                    .filter(|range| !range.is_empty() && self.as_str().contains_range(range));
+                    .filter(|range| !range.is_empty() && str_contains_range(self.as_str(), range));
             }
             (NavigationDirection::Forward, TextBoundary::Cluster) => {
                 return document
                     .logical_cluster_after(caret)
-                    .filter(|range| !range.is_empty() && self.as_str().contains_range(range));
+                    .filter(|range| !range.is_empty() && str_contains_range(self.as_str(), range));
             }
             (NavigationDirection::Back, TextBoundary::Word) => {
                 Direction::Left.with_boundary(TextBoundary::Word)
@@ -866,7 +871,7 @@ impl EditableTextState {
     fn is_position_nearly_at_previous_click(&self, point: Point<Pixels>) -> bool {
         match self.last_click_position {
             None => false,
-            Some(previous_pos) => point.is_nearly_eq(&previous_pos, CARET_PIXELS_EPSILON),
+            Some(previous_pos) => point_is_nearly_eq(point, previous_pos, CARET_PIXELS_EPSILON),
         }
     }
 

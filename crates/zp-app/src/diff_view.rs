@@ -7,11 +7,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, ColorExt as _, Context, DispatchPhase,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    IntoElement, ListHorizontalSizingBehavior, MouseButton, Pixels, PromptLevel, Render, Rgba,
-    SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, DispatchPhase, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
+    ListHorizontalSizingBehavior, MouseButton, Pixels, PromptLevel, Render, Rgba, SharedString,
+    StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use zp_core::changes::RevertStatus;
 use zp_core::diff::{DEFAULT_CONTEXT, DiffLine, FileDiff, LineKind, SideLine, SplitRow};
@@ -1037,7 +1036,7 @@ impl DiffView {
                             })
                             .when(selected, |tab| tab.bg(colors.surface_hover))
                             .cursor_pointer()
-                            .hover_style(|tab| tab.bg(colors.surface_hover).text_color(colors.text))
+                            .hover(|tab| tab.bg(colors.surface_hover).text_color(colors.text))
                             .tooltip(crate::ui::tooltip(item.display.clone()))
                             .child(
                                 div()
@@ -1094,7 +1093,7 @@ impl DiffView {
                     this.bg(colors.surface_hover).text_color(colors.text)
                 })
                 .when(!active, |this| this.text_color(colors.text_muted))
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(label)
         };
         let stats = if self.diff.too_large {
@@ -1279,7 +1278,7 @@ impl DiffView {
                             btn.cursor_pointer()
                                 .bg(colors.accent)
                                 .text_color(gpui::white())
-                                .hover_style(|s| s.opacity(0.9))
+                                .hover(|s| s.opacity(0.9))
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
                         })
                         .when(!is_dirty, |btn| {
@@ -1420,22 +1419,24 @@ impl Render for DiffView {
                     window.refresh();
                 },
             ))
-            .on_mouse_move_all({
-                let selection = self.selection.clone();
-                move |event, phase, _, window, _| {
-                    if phase == DispatchPhase::Bubble {
-                        selection.extend_at(event.position, window);
+            .child(crate::ui::on_window_mouse(
+                {
+                    let selection = self.selection.clone();
+                    move |event, phase, window, _| {
+                        if phase == DispatchPhase::Bubble {
+                            selection.extend_at(event.position, window);
+                        }
                     }
-                }
-            })
-            .on_mouse_up_all({
-                let selection = self.selection.clone();
-                move |event, phase, _, _, _| {
-                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        selection.end_drag();
+                },
+                {
+                    let selection = self.selection.clone();
+                    move |event, phase, _, _| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                            selection.end_drag();
+                        }
                     }
-                }
-            })
+                },
+            ))
         } else {
             view
         };

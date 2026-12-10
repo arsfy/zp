@@ -64,7 +64,7 @@ pub fn start(root: &Path, cx: &mut App) -> Arc<McpHub> {
     if connect {
         // Connecting spawns Tokio tasks.
         let started = hub.clone();
-        gpui_tokio::Tokio::spawn(cx, async move { started.start() }).detach();
+        crate::gpui_tokio::Tokio::spawn(cx, async move { started.start() }).detach();
     }
     let old = cx
         .default_global::<McpHubs>()
@@ -87,6 +87,6 @@ pub fn stop(root: &Path, cx: &mut App) {
 pub fn reconnect(root: &Path, name: &str, cx: &mut App) {
     if let Some(hub) = hub(root, cx) {
         let name = name.to_owned();
-        gpui_tokio::Tokio::spawn(cx, async move { hub.connect(&name).await }).detach();
+        crate::gpui_tokio::Tokio::spawn(cx, async move { hub.connect(&name).await }).detach();
     }
 }

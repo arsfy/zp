@@ -1,5 +1,6 @@
-pub use gpui::TextBoundary;
-use gpui::{NavigationDirection, utf8_to_utf16_offset, utf16_to_utf8_offset};
+pub use crate::editable_text::compat::TextBoundary;
+use crate::editable_text::compat::{utf8_to_utf16_offset, utf16_to_utf8_offset};
+use gpui::NavigationDirection;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 

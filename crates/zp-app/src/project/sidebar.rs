@@ -6,7 +6,7 @@ use std::rc::Rc;
 use chrono::{DateTime, Local, TimeZone as _};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, IntoElement,
-    MouseButton, MouseDownEvent, Pixels, Point, Task, Window, div, prelude::*, px, rgb_to_hsla,
+    MouseButton, MouseDownEvent, Pixels, Point, Task, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{EditableTextState, text_input};
 use zp_session::{Session, SessionInfo, SessionManager};
@@ -446,7 +446,7 @@ impl ProjectWindow {
                                 .rounded(radius)
                                 .cursor_pointer()
                                 .when(is_highlighted, |this| this.bg(colors.surface_hover))
-                                .hover_style(|style| style.bg(colors.surface_hover))
+                                .hover(|style| style.bg(colors.surface_hover))
                                 .on_click(cx.listener(move |this, event, window, cx| {
                                     this.on_session_click(path.clone(), event, window, cx)
                                 }))
@@ -535,7 +535,7 @@ impl ProjectWindow {
                             .px_1()
                             .rounded(px(3.))
                             .cursor_pointer()
-                            .hover_style(|s| s.text_color(colors.text).bg(colors.surface_hover))
+                            .hover(|s| s.text_color(colors.text).bg(colors.surface_hover))
                             .child("+")
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                     ),
@@ -545,8 +545,8 @@ impl ProjectWindow {
                     text_input("session-search")
                         .state(self.sidebar.search.downgrade())
                         .placeholder("Search sessions…")
-                        .placeholder_color(rgb_to_hsla(colors.text_muted))
-                        .caret_color(rgb_to_hsla(colors.text))
+                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                        .caret_color(gpui::Hsla::from(colors.text))
                         .w_full()
                         .px_2()
                         .py_1()

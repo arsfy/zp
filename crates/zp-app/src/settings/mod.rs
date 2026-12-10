@@ -12,9 +12,9 @@ pub(crate) mod providers;
 mod subagents;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ColorExt as _, Context, Entity, FocusHandle, Focusable,
-    FontWeight, Global, IntoElement, Render, SharedString, Subscription, Task, Window,
-    WindowBounds, WindowHandle, div, prelude::*, px, rgb_to_hsla, size,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
+    IntoElement, Render, SharedString, Subscription, Task, Window, WindowBounds, WindowHandle, div,
+    prelude::*, px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_area, text_input};
 use zp_ai::{CacheRetention, ThinkingLevel};
@@ -198,45 +198,47 @@ fn input(text: impl Into<String>, cx: &mut App) -> Entity<EditableTextState> {
 impl SettingsWindow {
     /// Opens the settings window, or brings it to the front.
     pub fn open(cx: &mut App) {
-        Self::open_at(Page::General, cx);
+        Self::open_at(Page::General, cx).detach();
     }
 
     /// Opens the settings window on `page`.
-    pub fn open_at(page: Page, cx: &mut App) -> Option<WindowHandle<Self>> {
+    pub fn open_at(page: Page, cx: &mut App) -> gpui::Task<Option<WindowHandle<Self>>> {
         if let Some(handle) = cx.try_global::<OpenSettings>().and_then(|open| open.0) {
             let shown = handle
                 .update(cx, |this, window, cx| {
                     this.set_page(page, cx);
-                    window.activate();
+                    window.activate_window();
                 })
                 .is_ok();
             if shown {
-                return Some(handle);
+                return gpui::Task::ready(Some(handle));
             }
         }
-        let options = crate::workspace::window_options(
+        let mut options = crate::workspace::window_options(
             "Settings".to_owned(),
             None,
             SETTINGS_SIZE,
             SETTINGS_MIN_SIZE,
             cx,
-        )
-        .window_bounds(Some(WindowBounds::centered(
+        );
+        options.window_bounds = Some(WindowBounds::centered(
+            None,
             size(px(SETTINGS_SIZE.0), px(SETTINGS_SIZE.1)),
             cx,
-        )));
-        match cx.open_window(options, |window, cx| {
+        ));
+        let open = cx.open_window(options, move |window, cx| {
             cx.new(|cx| Self::new(page, window, cx))
-        }) {
+        });
+        cx.spawn(async move |cx| match open.await {
             Ok(handle) => {
-                cx.set_global(OpenSettings(Some(handle)));
+                cx.update(|cx| cx.set_global(OpenSettings(Some(handle))));
                 Some(handle)
             }
             Err(error) => {
                 tracing::error!(?error, "could not open the settings window");
                 None
             }
-        }
+        })
     }
 
     /// A settings view on `page` (screenshots).
@@ -584,7 +586,7 @@ impl SettingsWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |this| this.text_color(colors.text_muted))
-                    .hover_style(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                    .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
             }))
@@ -770,7 +772,7 @@ impl SettingsWindow {
                     .text_size(px(11.))
                     .text_color(colors.text_muted)
                     .cursor_pointer()
-                    .hover_style(|s| s.text_color(colors.text))
+                    .hover(|s| s.text_color(colors.text))
                     .child("Use default model")
                     .on_click(cx.listener(|this, _, _, cx| this.set_commit_model(None, cx)))
             }))
@@ -1131,11 +1133,11 @@ pub(super) fn button(
         ButtonKind::Danger => base
             .border_color(colors.border)
             .text_color(colors.error)
-            .hover_style(move |s| s.bg(colors.surface_hover)),
+            .hover(move |s| s.bg(colors.surface_hover)),
         ButtonKind::Normal => base
             .border_color(colors.border)
             .bg(colors.surface)
-            .hover_style(move |s| s.bg(colors.surface_hover)),
+            .hover(move |s| s.bg(colors.surface_hover)),
     }
 }
 
@@ -1155,7 +1157,7 @@ fn menu_item(
         .rounded(px(4.))
         .cursor_pointer()
         .text_size(px(12.))
-        .hover_style(move |s| s.bg(colors.surface_hover))
+        .hover(move |s| s.bg(colors.surface_hover))
         .child(
             div()
                 .w(px(12.))
@@ -1188,7 +1190,7 @@ fn radio(
             colors.border
         })
         .cursor_pointer()
-        .hover_style(move |s| s.bg(colors.surface_hover))
+        .hover(move |s| s.bg(colors.surface_hover))
         .child(
             div()
                 .mt(px(3.))
@@ -1242,9 +1244,7 @@ fn segmented(
                 .when(selected, |this| {
                     this.bg(colors.accent).text_color(colors.accent_text)
                 })
-                .when(!selected, |this| {
-                    this.hover_style(|s| s.bg(colors.surface_hover))
-                })
+                .when(!selected, |this| this.hover(|s| s.bg(colors.surface_hover)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| on_select(this, index, cx)))
         }))
@@ -1259,9 +1259,9 @@ pub(super) fn text_field(
     text_input(("field", state.entity_id()))
         .state(state.downgrade())
         .placeholder(placeholder)
-        .placeholder_color(rgb_to_hsla(colors.text_muted))
-        .caret_color(rgb_to_hsla(colors.text))
-        .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+        .caret_color(gpui::Hsla::from(colors.text))
+        .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
         .w_full()
         .px_2()
         .py_1()
@@ -1290,9 +1290,9 @@ pub(super) fn secret_field(
             text_input(("secret", state.entity_id()))
                 .state(state.downgrade())
                 .placeholder(placeholder)
-                .placeholder_color(rgb_to_hsla(colors.text_muted))
-                .caret_color(rgb_to_hsla(colors.text))
-                .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+                .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                .caret_color(gpui::Hsla::from(colors.text))
+                .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                 .text_color(gpui::transparent_black())
                 .font_family(mono.clone())
                 .w_full()
@@ -1335,9 +1335,9 @@ fn text_block(
     text_area(("block", state.entity_id()))
         .state(state.downgrade())
         .placeholder(placeholder)
-        .placeholder_color(rgb_to_hsla(colors.text_muted))
-        .caret_color(rgb_to_hsla(colors.text))
-        .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+        .caret_color(gpui::Hsla::from(colors.text))
+        .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
         .w_full()
         .min_h(px(72.))
         .max_h(px(180.))

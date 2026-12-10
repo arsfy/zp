@@ -49,10 +49,16 @@ impl WelcomeView {
 
     fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
-        if let Err(error) = workspace::open_project(&path, Some(handle), cx) {
-            AppStore::update(cx, |state| state.remove_recent(&path));
-            workspace::report_error("Could not open project", &error, cx);
-        }
+        let task = workspace::open_project(&path, Some(handle), cx);
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = task.await {
+                cx.update(|cx| {
+                    AppStore::update(cx, |state| state.remove_recent(&path));
+                    workspace::report_error("Could not open project", &error, cx);
+                });
+            }
+        })
+        .detach();
     }
 }
 
@@ -88,7 +94,7 @@ impl Render for WelcomeView {
                     .py_1p5()
                     .rounded(radius)
                     .cursor_pointer()
-                    .hover_style(|style| style.bg(colors.surface_hover))
+                    .hover(|style| style.bg(colors.surface_hover))
                     .when(!exists, |this| this.opacity(0.5))
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
                     .child(

@@ -328,7 +328,7 @@ impl ProjectWindow {
             .justify_center()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover_style(move |s| s.bg(colors.surface_hover))
+            .hover(move |s| s.bg(colors.surface_hover))
             .tooltip(crate::ui::tooltip("Toggle Terminal (ctrl-`)"))
             .child(svg().data(ICON_TERMINAL).size(px(13.)).text_color(if open {
                 colors.status_bar_active_icon
@@ -355,7 +355,7 @@ impl ProjectWindow {
             .justify_center()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover_style(move |s| s.bg(colors.surface_hover))
+            .hover(move |s| s.bg(colors.surface_hover))
             .tooltip(crate::ui::tooltip(tooltip))
             .child(svg().data(icon).size(px(14.)).text_color(colors.text_muted))
     }
@@ -440,7 +440,7 @@ impl ProjectWindow {
                         colors.text_muted
                     })
                     .when(active, |this| this.bg(colors.surface_hover))
-                    .hover_style(move |s| s.bg(colors.surface_hover))
+                    .hover(move |s| s.bg(colors.surface_hover))
                     .tooltip(crate::ui::tooltip(
                         tab.view
                             .read(cx)
@@ -471,7 +471,7 @@ impl ProjectWindow {
                         )
                         .size(px(20.))
                         .invisible()
-                        .group_hover_style(group, |style| style.visible())
+                        .group_hover(group, |style| style.visible())
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 cx.stop_propagation();

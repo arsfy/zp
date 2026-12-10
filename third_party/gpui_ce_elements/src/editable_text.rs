@@ -163,6 +163,7 @@
 
 pub mod actions;
 mod caret;
+mod compat;
 mod element;
 mod history;
 mod layout;
@@ -170,6 +171,7 @@ mod state;
 mod storage;
 
 pub use caret::*;
+pub use compat::{ActionBindingCollection, CaretPosition, ShapedText, TextSelectionKind};
 pub use element::*;
 pub use state::*;
 pub use storage::*;

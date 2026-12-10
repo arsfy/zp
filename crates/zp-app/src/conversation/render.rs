@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Local, TimeZone as _};
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, ClipboardItem, ColorExt as _, Context,
-    DispatchPhase, Div, ElementId, FontWeight, IntoElement, MouseButton, Render, Rgba,
-    SharedString, StyledText, Window, anchored, canvas, deferred, div, ease_out_quint,
-    linear_color_stop, linear_gradient, list, point, prelude::*, px, relative, rgb_to_hsla, svg,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, DispatchPhase,
+    Div, ElementId, FontWeight, IntoElement, MouseButton, Render, Rgba, SharedString, StyledText,
+    Window, anchored, canvas, deferred, div, ease_out_quint, linear_color_stop, linear_gradient,
+    list, point, prelude::*, px, relative, svg,
 };
 use gpui_elements::editable_text::{text_area, text_input};
 use regex::{Captures, Regex};
@@ -251,7 +251,7 @@ pub(super) fn icon_button(
         .justify_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .hover_style(move |s| s.bg(colors.surface_hover))
+        .hover(move |s| s.bg(colors.surface_hover))
         .tooltip(crate::ui::tooltip(label))
         .child(svg().data(icon).size(px(13.)).text_color(colors.text_muted))
 }
@@ -279,7 +279,7 @@ fn ghost_button_with_color(
         .text_size(px(12.))
         .text_color(color.unwrap_or(colors.text_muted))
         .cursor_pointer()
-        .hover_style(|s| {
+        .hover(|s| {
             s.bg(colors.surface_hover)
                 .text_color(color.unwrap_or(colors.text))
         })
@@ -350,7 +350,7 @@ impl ConversationView {
                             .cursor_pointer()
                             .text_size(px(12.))
                             .text_color(colors.text_muted)
-                            .hover_style(|s| s.bg(colors.surface_hover))
+                            .hover(|s| s.bg(colors.surface_hover))
                             .child(disclosure_icon(
                                 openness.value,
                                 colors.text_muted,
@@ -456,7 +456,7 @@ impl ConversationView {
                     .px_3()
                     .py_2()
                     .cursor_pointer()
-                    .hover_style(|style| style.bg(colors.surface_hover))
+                    .hover(|style| style.bg(colors.surface_hover))
                     .tooltip(crate::ui::tooltip("View these file changes"))
                     .text_size(px(12.))
                     .child(
@@ -537,7 +537,7 @@ impl ConversationView {
                     .text_size(px(11.))
                     .text_color(colors.text_muted)
                     .cursor_pointer()
-                    .hover_style(|style| style.bg(colors.surface_hover).text_color(colors.text))
+                    .hover(|style| style.bg(colors.surface_hover).text_color(colors.text))
                     .child(disclosure_icon(
                         if expanded { 1. } else { 0. },
                         colors.text_muted,
@@ -607,7 +607,7 @@ impl ConversationView {
             .text_size(px(12.))
             .text_color(colors.text)
             .cursor_pointer()
-            .hover_style(|style| style.bg(colors.surface_hover))
+            .hover(|style| style.bg(colors.surface_hover))
             .tooltip(crate::ui::tooltip(display.clone()))
             .child(
                 div()
@@ -787,8 +787,8 @@ impl ConversationView {
             .child(
                 text_area("message-editor")
                     .state(edit.input.downgrade())
-                    .caret_color(rgb_to_hsla(colors.text))
-                    .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+                    .caret_color(gpui::Hsla::from(colors.text))
+                    .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                     .w_full()
                     .max_h(px(320.))
                     .overflow_y_scroll(),
@@ -1226,7 +1226,7 @@ impl ConversationView {
             .py_1p5()
             .text_size(name_size)
             .cursor_pointer()
-            .hover_style(|s| s.bg(colors.surface_hover))
+            .hover(|s| s.bg(colors.surface_hover))
             .child(disclosure_icon(
                 openness.value,
                 colors.text_muted,
@@ -1645,7 +1645,7 @@ impl ConversationView {
                 .debug_selector(|| "subagent-show-more".into())
                 .cursor_pointer()
                 .text_color(colors.text_muted)
-                .hover_style(|s| s.text_color(colors.text))
+                .hover(|s| s.text_color(colors.text))
                 .child(if full {
                     "Show less".to_owned()
                 } else {
@@ -1691,7 +1691,7 @@ impl ConversationView {
                     .gap_2()
                     .min_w_0()
                     .cursor_pointer()
-                    .hover_style(|s| s.text_color(colors.text))
+                    .hover(|s| s.text_color(colors.text))
                     .child(
                         div()
                             .min_w_0()
@@ -1845,7 +1845,7 @@ impl ConversationView {
                 .text_size(px(12.))
                 .text_color(colors.text_muted)
                 .cursor_pointer()
-                .hover_style(|s| s.text_color(colors.text))
+                .hover(|s| s.text_color(colors.text))
                 .child(format!("… {hidden} more lines"))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.open_tool_diff(&call_id, &change, cx)),
@@ -1922,7 +1922,7 @@ impl ConversationView {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .when(index == highlighted, |this| this.bg(colors.surface_hover))
-                    .hover_style(|s| s.bg(colors.surface_hover))
+                    .hover(|s| s.bg(colors.surface_hover))
                     .child(picker_checkmark(selected, colors.text))
                     .child(
                         div()
@@ -1969,7 +1969,7 @@ impl ConversationView {
                             .mb_1()
                             .cursor_pointer()
                             .text_color(colors.accent)
-                            .hover_style(|s| s.text_color(colors.text))
+                            .hover(|s| s.text_color(colors.text))
                             .child("Add a provider…")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.picker = None;
@@ -1996,8 +1996,8 @@ impl ConversationView {
                         text_input("model-filter")
                             .state(self.model_filter.downgrade())
                             .placeholder("Filter models…")
-                            .placeholder_color(rgb_to_hsla(colors.text_muted))
-                            .caret_color(rgb_to_hsla(colors.text))
+                            .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                            .caret_color(gpui::Hsla::from(colors.text))
                             .px_2()
                             .py_1()
                             .w_full()
@@ -2032,7 +2032,7 @@ impl ConversationView {
                     .py_1()
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .hover_style(|s| s.bg(colors.surface_hover))
+                    .hover(|s| s.bg(colors.surface_hover))
                     .child(picker_checkmark(level == current, colors.text))
                     .child(level.as_str())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2150,8 +2150,8 @@ impl ConversationView {
                     text_area("queued-message-editor")
                         .state(edit.input.downgrade())
                         .placeholder("Edit queued message…")
-                        .caret_color(rgb_to_hsla(colors.text))
-                        .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+                        .caret_color(gpui::Hsla::from(colors.text))
+                        .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                         .w_full()
                         .min_h(px(28.))
                         .max_h(px(120.))
@@ -2296,7 +2296,7 @@ impl ConversationView {
                                 .size(px(10.))
                                 .flex_shrink_0()
                                 .text_color(color.unwrap_or(colors.text_muted))
-                                .group_hover_style(button_id, |s| {
+                                .group_hover(button_id, |s| {
                                     s.text_color(color.unwrap_or(colors.text))
                                 }),
                         )
@@ -2443,7 +2443,7 @@ impl ConversationView {
                                 div()
                                     .id("dismiss-info")
                                     .cursor_pointer()
-                                    .hover_style(|s| s.text_color(colors.text))
+                                    .hover(|s| s.text_color(colors.text))
                                     .child("×")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.info = None;
@@ -2536,7 +2536,7 @@ impl ConversationView {
                                     .id(("remove-attachment", index))
                                     .cursor_pointer()
                                     .text_color(colors.text_muted)
-                                    .hover_style(|s| s.text_color(colors.error))
+                                    .hover(|s| s.text_color(colors.error))
                                     .child("×")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_attachment(index, cx)
@@ -2561,9 +2561,9 @@ impl ConversationView {
                     } else {
                         "Message ZP… (/ commands, $ skills, @ files)"
                     })
-                    .placeholder_color(rgb_to_hsla(colors.text_muted))
-                    .caret_color(rgb_to_hsla(colors.text))
-                    .selection_color(rgb_to_hsla(colors.accent).opacity(0.35))
+                    .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                    .caret_color(gpui::Hsla::from(colors.text))
+                    .selection_color(gpui::Hsla::from(colors.accent).opacity(0.35))
                     .caret_blink_interval_500ms()
                     // A fixed width: with `w_full`, layout measured the text at several
                     // widths per frame, and the field kept the wrapping of whichever came
@@ -2682,7 +2682,7 @@ impl ConversationView {
                                 .id("empty-add-key")
                                 .cursor_pointer()
                                 .text_color(colors.accent)
-                                .hover_style(|s| s.text_color(colors.text))
+                                .hover(|s| s.text_color(colors.text))
                                 .child("open Settings → Providers")
                                 .on_click(cx.listener(|this, _, _, cx| this.add_api_key(None, cx))),
                         ),
@@ -2719,7 +2719,7 @@ impl ConversationView {
                 .cursor_pointer()
                 .when(!row.active, |this| this.text_color(colors.text_muted))
                 .when(row.current, |this| this.bg(colors.surface_hover))
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2861,22 +2861,24 @@ impl Render for ConversationView {
                     }
                 },
             ))
-            .on_mouse_move_all({
-                let selection = self.text_selection.clone();
-                move |event, phase, _, window, _| {
-                    if phase == DispatchPhase::Bubble {
-                        selection.extend_at(event.position, window);
+            .child(crate::ui::on_window_mouse(
+                {
+                    let selection = self.text_selection.clone();
+                    move |event, phase, window, _| {
+                        if phase == DispatchPhase::Bubble {
+                            selection.extend_at(event.position, window);
+                        }
                     }
-                }
-            })
-            .on_mouse_up_all({
-                let selection = self.text_selection.clone();
-                move |event, phase, _, _, _| {
-                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        selection.end_drag();
+                },
+                {
+                    let selection = self.text_selection.clone();
+                    move |event, phase, _, _| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                            selection.end_drag();
+                        }
                     }
-                }
-            })
+                },
+            ))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::close_picker))
@@ -2959,7 +2961,7 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let solid = rgb_to_hsla(colors.background);
+        let solid = gpui::Hsla::from(colors.background);
         let clear = solid.opacity(0.);
         let height = self.composer_height.clone();
         let view = cx.entity().downgrade();
@@ -3049,7 +3051,7 @@ impl ConversationView {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .when(selected, |this| this.bg(colors.surface_hover))
-                        .hover_style(|s| s.bg(colors.surface_hover))
+                        .hover(|s| s.bg(colors.surface_hover))
                         .when(options, |this| {
                             this.child(picker_checkmark(item.current, colors.text))
                         })
@@ -3287,10 +3289,9 @@ mod tests {
         let (_dir, project) = project_dir();
         let window = open(cx, &project);
         let conversation = active(window, cx);
-        window
-            .update(cx, |_, window, _| window.set_a11y_forced(true))
-            .unwrap();
-        conversation.update(cx, |view, cx| {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_accessibility_activation();
+        conversation.update(&mut visual, |view, cx| {
             let message = AssistantMessage::empty("faux", "faux", "faux-1");
             let now = Instant::now();
             view.apply_events(
@@ -3324,7 +3325,7 @@ mod tests {
             (first, Some("First thought")),
             (second, Some("First thought\n\n  Second thought")),
         ] {
-            conversation.update(cx, |view, cx| {
+            conversation.update(&mut visual, |view, cx| {
                 view.apply_events(
                     vec![ReceivedEvent::new(
                         Instant::now(),
@@ -3338,22 +3339,24 @@ mod tests {
                     cx,
                 );
             });
-            cx.run_until_parked();
-            let displayed = window
-                .update(cx, |_, window, _| {
-                    window
-                        .a11y_tree()
-                        .unwrap()
-                        .nodes
-                        .iter()
-                        .filter_map(|(_, node)| node.value())
-                        .find(|value| *value == leading || value.contains("First thought"))
-                        .map(str::to_owned)
-                })
-                .unwrap();
+            visual.run_until_parked();
+            let displayed = visual.update(|window, _| {
+                let json = window.debug_a11y_tree_json()?;
+                let tree: serde_json::Value = serde_json::from_str(&json).ok()?;
+                tree.get("nodes")?
+                    .as_object()?
+                    .values()
+                    .filter_map(|node| {
+                        node.get("aria")
+                            .and_then(|aria| aria.get("value"))
+                            .and_then(serde_json::Value::as_str)
+                    })
+                    .find(|value| *value == leading || value.contains("First thought"))
+                    .map(str::to_owned)
+            });
             assert_eq!(displayed.as_deref(), expected);
         }
-        conversation.read_with(cx, |view, _| {
+        conversation.read_with(&visual, |view, _| {
             let AssistantContent::Thinking(thinking) =
                 &view.transcript().assistant(0).unwrap().content[0]
             else {

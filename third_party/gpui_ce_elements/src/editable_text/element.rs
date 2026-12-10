@@ -1,20 +1,19 @@
 use crate::editable_text::{
     BLINK_INTERVAL_500MS, Caret, EditableTextState,
     actions::{DEFAULT_INPUT_CONTEXT, EditableTextActionElement, EditableTextActionHandler},
+    compat::{ShapedText, TextLayoutOptions},
     layout::{EditableTextLayoutResult, EditableTextLayoutState},
 };
 use gpui::{
-    A11ySubtreeBuilder, App, Bounds, CaretPosition, CursorStyle, DefiniteLength, DispatchPhase,
+    A11ySubtreeBuilder, App, AvailableSpace, Bounds, CursorStyle, DefiniteLength, DispatchPhase,
     Display, Element, ElementId, ElementInputHandler, Entity, FocusHandle, Focusable, Hitbox,
-    HitboxBehavior, Hsla, InteractiveElement, Interactivity, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParagraphDirection, Pixels, Point,
-    ShapedText, SharedString, Size, StatefulInteractiveElement, Style, StyleRefinement, Styled,
-    TextAlign, TextLayout, TextLayoutOptions, UnicodeBidi, WeakEntity, Window, accesskit, point,
-    px, relative, size,
+    HitboxBehavior, Hsla, InteractiveElement, Interactivity, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size,
+    StatefulInteractiveElement, Style, StyleRefinement, Styled, TextAlign, TextOverflow,
+    TruncateFrom, WeakEntity, WhiteSpace, Window, accesskit, fill, hsla, point, px, relative, size,
 };
-use palette::IntoColor;
 use smallvec::SmallVec;
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 /// Creates a text input element.
 /// See [`EditableTextElement`] for usage.
@@ -107,11 +106,10 @@ struct EditableTextColors {
 }
 impl Default for EditableTextColors {
     fn default() -> Self {
-        use palette::RgbHue;
-        const WHITE_50PC: Hsla = Hsla::new_const(RgbHue::new(0.), 0., 1., 0.5);
-        const WHITE_70PC: Hsla = Hsla::new_const(RgbHue::new(0.), 0., 1., 0.7);
+        const WHITE_50PC: Hsla = hsla(0., 0., 1., 0.5);
+        const WHITE_70PC: Hsla = hsla(0., 0., 1., 0.7);
         // approx rgb(38 79 120) or oklch(41.9% 0.0829 250.4)
-        const LIGHT_NAVY_BLUE_50PC: Hsla = Hsla::new_const(RgbHue::new(210.), 0.519, 0.31, 0.5);
+        const LIGHT_NAVY_BLUE_50PC: Hsla = hsla(210. / 360., 0.519, 0.31, 0.5);
         Self {
             placeholder: WHITE_50PC,
             selection: LIGHT_NAVY_BLUE_50PC,
@@ -139,8 +137,8 @@ impl EditableTextElement {
     /// Sets the color of the placeholder text which is rendered when the element's stored text is empty.
     ///
     /// Cannot be refined via [`StyleRefinement`](gpui::StyleRefinement) due to limitations in the fields of [`Style`](gpui::Style).
-    pub fn placeholder_color(mut self, color: impl IntoColor<Hsla>) -> Self {
-        self.colors.placeholder = color.into_color();
+    pub fn placeholder_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.colors.placeholder = color.into();
         self
     }
 
@@ -185,13 +183,6 @@ impl Styled for EditableTextElement {
     }
 }
 
-impl IntoElement for EditableTextElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl EditableTextActionElement<EditableTextState> for EditableTextElement {
     fn state_entity_rc(&self) -> &Rc<RefCell<WeakEntity<EditableTextState>>> {
         &self.state_entity
@@ -211,7 +202,6 @@ struct PrelayoutState {
 
 #[doc(hidden)]
 pub struct LayoutState {
-    layout_id: LayoutId,
     state: Entity<EditableTextState>,
     caret: Entity<Caret>,
 }
@@ -342,10 +332,20 @@ impl Element for EditableTextElement {
             )
         };
 
+        // Ensure scroll offset can be updated programmatically when the caret moves out of view.
+        let scroll_handle = entity.read(cx).scroll_handle.clone();
+        struct AttachScroll<'a>(&'a mut Interactivity);
+        impl InteractiveElement for AttachScroll<'_> {
+            fn interactivity(&mut self) -> &mut Interactivity {
+                self.0
+            }
+        }
+        impl StatefulInteractiveElement for AttachScroll<'_> {}
+        let _ = AttachScroll(&mut self.interactivity).track_scroll(&scroll_handle);
+
         // Update the scroll offset of the element when the user's caret goes out of scope.
         if let Some(scroll_offset) = next_scroll_offset {
-            self.interactivity
-                .set_scroll_offset(global_id, window, -scroll_offset);
+            scroll_handle.set_offset(-scroll_offset);
 
             // Clear scroll_layout here in the very likely event that we wont need to
             // recompute layout, in which case the layout result isnt rebuilt during `perform_text_layout`.
@@ -354,6 +354,7 @@ impl Element for EditableTextElement {
             });
         }
 
+        let _ = direction_text;
         let layout_id = self.interactivity.request_layout(
             global_id,
             inspector_id,
@@ -361,18 +362,15 @@ impl Element for EditableTextElement {
             cx,
             |style, window, cx| {
                 window.with_text_style(style.text_style().cloned(), move |window| {
-                    let text_layout_id =
-                        prelayout.perform_text_layout(style.effective_unicode_bidi(), window);
+                    let text_layout_id = prelayout.perform_text_layout(window);
                     window.request_layout(style.clone(), Some(text_layout_id), cx)
                 })
             },
         );
-        window.set_layout_direction_text(layout_id, direction_text);
 
         (
             layout_id,
             LayoutState {
-                layout_id,
                 state: entity,
                 caret,
             },
@@ -383,13 +381,11 @@ impl Element for EditableTextElement {
         &mut self,
         global_id: Option<&gpui::GlobalElementId>,
         inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let bounds = window.parent_relative_layout_bounds(request_layout.layout_id);
-
         // should reflect the text content layout size of the stored text,
         // so that scrolling can take it into account during prepaint.
         let (content_size, focus_handle) = {
@@ -506,7 +502,7 @@ impl Element for EditableTextElement {
 
             // Actually draw the elements we constructed during prepaint
             if let Some(document) = prepaint.elements.document.take() {
-                let _ = document.paint(
+                document.paint(
                     prepaint.interactivity.document_origin(),
                     line_height,
                     TextAlign::Left,
@@ -641,7 +637,7 @@ impl EditableTextElement {
 }
 
 impl PrelayoutState {
-    fn perform_text_layout(self, unicode_bidi: UnicodeBidi, window: &mut Window) -> LayoutId {
+    fn perform_text_layout(self, window: &mut Window) -> LayoutId {
         // NOTE: Loosely mirrors TextLayout::layout
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
@@ -670,77 +666,95 @@ impl PrelayoutState {
                     background_color: None,
                     underline: None,
                     strikethrough: None,
-                    letter_spacing: None,
                 }];
 
-                let wrap_width = TextLayout::evaluate_wrap_width(
-                    &text_style.white_space,
-                    known_dimensions,
-                    available_space,
-                );
-
-                let truncation =
-                    TextLayout::evaluate_overflow(&text_style, known_dimensions, available_space);
-                let alignment_width =
-                    TextLayout::evaluate_alignment_width(known_dimensions, available_space);
-                let element_direction = window.resolved_direction();
-                let direction = if unicode_bidi == UnicodeBidi::Plaintext {
-                    ParagraphDirection::Auto
+                let wrap_width = if text_style.white_space == WhiteSpace::Normal {
+                    known_dimensions.width.or(match available_space.width {
+                        AvailableSpace::Definite(x) => Some(x),
+                        _ => None,
+                    })
                 } else {
-                    element_direction.into()
+                    None
                 };
+
+                let (truncate_width, truncation_affix, truncate_from) =
+                    if let Some(text_overflow) = text_style.text_overflow.clone() {
+                        let width = known_dimensions.width.or(match available_space.width {
+                            AvailableSpace::Definite(x) => match text_style.line_clamp {
+                                Some(max_lines) => Some(x * max_lines),
+                                None => Some(x),
+                            },
+                            _ => None,
+                        });
+                        match text_overflow {
+                            TextOverflow::Truncate(s) => (width, s, TruncateFrom::End),
+                            TextOverflow::TruncateStart(s) => (width, s, TruncateFrom::Start),
+                            TextOverflow::TruncateMiddle(s) => (width, s, TruncateFrom::Middle),
+                        }
+                    } else {
+                        (None, SharedString::default(), TruncateFrom::End)
+                    };
+
                 let options = TextLayoutOptions {
                     wrap_width,
                     line_clamp: text_style.line_clamp,
-                    alignment_width,
                     text_align: text_style.text_align,
-                    direction,
-                    unicode_bidi,
                 };
 
                 // The layout engine can measure at several widths in one frame.
                 // Reuse a size only if its document is still the one stored for paint.
                 let previous_layout = self.state.read(cx).layout_data.state;
                 if let Some(size) = previous_layout.size
-                    && truncation.width.is_none()
+                    && truncate_width.is_none()
                     && self.storage_version == previous_layout.last_seen_storage_version
                     && previous_layout.options == options
                 {
                     return size;
                 }
 
-                let (text, runs) = TextLayout::apply_truncation(
-                    text.clone(),
-                    &text_style,
-                    font_size,
-                    line_height,
-                    wrap_width,
-                    &truncation,
-                    &runs,
-                    options.direction,
-                    options.unicode_bidi,
-                    window,
-                    cx,
-                );
+                let (shaped_text, shaped_runs) = if let Some(truncate_width) = truncate_width {
+                    let mut line_wrapper =
+                        cx.text_system().line_wrapper(text_style.font(), font_size);
+                    if let Some(max_lines) = text_style.line_clamp
+                        && let Some(wrap_width) = wrap_width
+                    {
+                        line_wrapper.truncate_wrapped_line(
+                            text.clone(),
+                            wrap_width,
+                            max_lines,
+                            &truncation_affix,
+                            &runs,
+                            truncate_from,
+                        )
+                    } else {
+                        line_wrapper.truncate_line(
+                            text.clone(),
+                            truncate_width,
+                            &truncation_affix,
+                            &runs,
+                            truncate_from,
+                        )
+                    }
+                } else {
+                    (text.clone(), Cow::Borrowed(runs.as_slice()))
+                };
+
                 let document = window
                     .text_system()
-                    .shape_text_with_options(text, font_size, &runs, options)
+                    .shape_text(
+                        shaped_text.clone(),
+                        font_size,
+                        &shaped_runs,
+                        wrap_width,
+                        text_style.line_clamp,
+                    )
                     .ok()
-                    .map(Arc::new);
+                    .map(|lines| Arc::new(ShapedText::new(shaped_text, lines)));
                 let size = document
                     .as_ref()
                     .map_or_else(Size::default, |document| document.size(line_height));
-                let document_offset = if element_direction.is_rtl() {
-                    document.as_deref().map_or_else(Point::default, |document| {
-                        editable_document_offset(document, line_height)
-                    })
-                } else {
-                    Point::default()
-                };
-                let initial_scroll = (!self.had_layout)
-                    .then_some(document_offset)
-                    .filter(|offset| offset.x > Pixels::ZERO);
-                let refresh_for_initial_scroll = initial_scroll.is_some();
+                let _ = self.had_layout;
+                let document_offset = Point::default();
 
                 let layout_data = EditableTextLayoutResult {
                     supports_multiline: self.supports_multiline,
@@ -755,24 +769,15 @@ impl PrelayoutState {
                     document,
                     line_height,
                     document_offset,
-                    next_scroll_offset: initial_scroll,
+                    next_scroll_offset: None,
                 };
 
                 // Update the state for use in prepaint, paint, and action handlers.
                 // request_measured_layout caches this scope for processing later
                 // between layout and prepaint, so we cant just copy/move these values to the outer scope.
-                self.state.update(cx, move |state, cx| {
+                self.state.update(cx, move |state, _cx| {
                     state.layout_data = layout_data;
-                    if state.layout_data.next_scroll_offset.is_some() {
-                        cx.notify();
-                    }
                 });
-                if refresh_for_initial_scroll {
-                    let state = self.state.clone();
-                    cx.defer(move |cx| {
-                        state.update(cx, |_state, cx| cx.notify());
-                    });
-                }
 
                 size
             },
@@ -819,11 +824,13 @@ impl PrepaintElements {
                 .selection_bounds(start..end, line_height)
                 .into_iter()
                 .map(move |bounds| {
-                    PaintQuad::new(Bounds::from_corners(
-                        document_origin + bounds.origin + point(Pixels::ZERO, offset_y),
-                        document_origin + bounds.bottom_right(),
-                    ))
-                    .background(color)
+                    fill(
+                        Bounds::from_corners(
+                            document_origin + bounds.origin + point(Pixels::ZERO, offset_y),
+                            document_origin + bounds.bottom_right(),
+                        ),
+                        color,
+                    )
                 })
         };
 
@@ -848,36 +855,17 @@ impl PrepaintElements {
                     .unwrap_or_default();
             let caret_height = caret_height.to_pixels(line_height.into(), window.rem_size());
             let vertical_offset = (line_height - caret_height) / 2.;
-            elements.caret = Some(
-                PaintQuad::new(Bounds::new(
+            elements.caret = Some(fill(
+                Bounds::new(
                     caret_point + point(Pixels::ZERO, vertical_offset),
                     size(caret_width, caret_height),
-                ))
-                .background(colors.caret),
-            );
+                ),
+                colors.caret,
+            ));
         }
 
         elements
     }
-}
-
-fn editable_document_offset(document: &ShapedText, line_height: Pixels) -> Point<Pixels> {
-    let mut left = Pixels::ZERO;
-
-    for caret in [
-        CaretPosition::attached_to_next_cluster(0),
-        CaretPosition::attached_to_previous_cluster(document.text.len()),
-    ] {
-        if let Some(visual_position) = document.visual_position_for_caret(caret, line_height) {
-            left = left.min(visual_position.x);
-        }
-    }
-
-    for bounds in document.selection_bounds(0..document.text.len(), line_height) {
-        left = left.min(bounds.left());
-    }
-
-    point(-left, Pixels::ZERO)
 }
 
 #[cfg(test)]

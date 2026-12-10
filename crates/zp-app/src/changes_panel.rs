@@ -323,7 +323,7 @@ impl ChangesPanel {
                     this.bg(colors.surface_hover).text_color(colors.text)
                 })
                 .when(!active, |this| this.text_color(colors.text_muted))
-                .hover_style(|s| s.text_color(colors.text))
+                .hover(|s| s.text_color(colors.text))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
@@ -371,7 +371,7 @@ impl ChangesPanel {
             .px_3()
             .py_0p5()
             .cursor_pointer()
-            .hover_style(|s| s.bg(colors.surface_hover))
+            .hover(|s| s.bg(colors.surface_hover))
             .on_click(cx.listener(move |this, _, window, cx| on_open(this, window, cx)))
             .child(
                 div()
@@ -416,13 +416,13 @@ impl ChangesPanel {
                         div()
                             .id("revert")
                             .invisible()
-                            .group_hover_style(group, |s| s.visible())
+                            .group_hover(group, |s| s.visible())
                             .flex_shrink_0()
                             .px_1()
                             .rounded(px(3.))
                             .text_size(px(11.))
                             .text_color(colors.text_muted)
-                            .hover_style(|s| s.text_color(colors.error).bg(colors.background))
+                            .hover(|s| s.text_color(colors.error).bg(colors.background))
                             .child("Revert")
                             .tooltip(tooltip("Undo these changes to the file"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -535,7 +535,7 @@ impl ChangesPanel {
                                 .flex()
                                 .gap_0p5()
                                 .invisible()
-                                .group_hover_style(header_group, |s| s.visible())
+                                .group_hover(header_group, |s| s.visible())
                                 .when(group.status != RevertStatus::Reverted, |actions| actions.child(
                                     small_button(
                                         ("revert-turn", index),
@@ -681,7 +681,7 @@ fn small_button(
         .cursor_pointer()
         .text_size(px(11.))
         .text_color(colors.text_muted)
-        .hover_style(move |s| s.text_color(hover).bg(background))
+        .hover(move |s| s.text_color(hover).bg(background))
         .child(label)
 }
 

@@ -167,9 +167,7 @@ mod tests {
     fn configures_jev_and_switches_the_reviewer(cx: &mut TestAppContext) {
         let faux = FauxProvider::default();
         let data = setup_models(cx, &[&faux], false);
-        let settings = cx
-            .update(|cx| SettingsWindow::open_at(Page::Permissions, cx))
-            .unwrap();
+        let settings = crate::tests::open_settings_sync(cx, Page::Permissions).unwrap();
         VisualTestContext::from_window(settings.into(), cx)
             .simulate_resize(gpui::size(gpui::px(980.), gpui::px(1100.)));
         let click = |selector: &'static str, cx: &mut TestAppContext| {

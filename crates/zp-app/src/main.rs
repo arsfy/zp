@@ -12,6 +12,7 @@ mod conversation;
 mod diff_view;
 mod editor;
 mod git_panel;
+mod gpui_tokio;
 #[cfg(target_os = "macos")]
 mod macos;
 mod markdown;
@@ -105,22 +106,36 @@ fn main() {
         })
         .detach();
 
-        let opened = match &project_arg {
-            Some(path) => workspace::open_project(path, None, cx)
-                .map(|_| ())
-                .or_else(|error| {
-                    tracing::error!(?error, "could not open {}", path.display());
-                    workspace::open_welcome(cx).map(|_| ())
-                }),
-            None => workspace::restore(cx),
-        };
-        if let Err(error) = opened {
-            tracing::error!(?error, "failed to open a window");
-            cx.quit();
-            return;
-        }
-        cx.activate(true);
-        updates::acknowledge_startup(cx);
+        let project_arg = project_arg.clone();
+        cx.spawn(async move |cx| {
+            let opened = match &project_arg {
+                Some(path) => {
+                    let task = cx.update(|cx| workspace::open_project(path, None, cx));
+                    match task.await {
+                        Ok(_) => Ok(()),
+                        Err(error) => {
+                            tracing::error!(?error, "could not open {}", path.display());
+                            let welcome = cx.update(workspace::open_welcome);
+                            welcome.await.map(|_| ())
+                        }
+                    }
+                }
+                None => {
+                    let restore = cx.update(workspace::restore);
+                    restore.await
+                }
+            };
+            cx.update(|cx| {
+                if let Err(error) = opened {
+                    tracing::error!(?error, "failed to open a window");
+                    cx.quit();
+                    return;
+                }
+                cx.activate(true);
+                updates::acknowledge_startup(cx);
+            });
+        })
+        .detach();
     });
 }
 

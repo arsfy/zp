@@ -47,7 +47,7 @@ mod tests {
 
     use super::*;
     use crate::tests::{project_dir, setup};
-    use crate::workspace::{self, Workspaces};
+    use crate::workspace::Workspaces;
 
     #[gpui::test]
     fn dock_file_urls_open_and_reuse_folders_with_spaces_and_unicode(cx: &mut TestAppContext) {
@@ -56,8 +56,7 @@ mod tests {
         let project = root.join("shared folder \u{9879}\u{76ee}");
         std::fs::create_dir(&project).unwrap();
         let url = url::Url::from_directory_path(&project).unwrap().to_string();
-        cx.update(workspace::open_welcome).unwrap();
-        cx.run_until_parked();
+        crate::tests::open_welcome_sync(cx).unwrap();
         cx.update(|cx| {
             open_folders(
                 vec![

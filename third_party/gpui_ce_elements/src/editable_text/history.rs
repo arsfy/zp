@@ -1,4 +1,4 @@
-use gpui::CaretSelection;
+use crate::editable_text::compat::CaretSelection;
 use std::{
     ops::Range,
     time::{Duration, Instant},

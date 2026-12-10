@@ -1,5 +1,5 @@
 # A copy of gpui-ce's `crates/gpui_elements` at rev f388375d03e63d75811fa1cca3a563203b920d98,
-# used through `[patch]` in the workspace manifest. See README.md for the local change.
+# adapted to depend on official GPUI (`zed-industries/gpui`). See README.md for local changes.
 
 [package]
 name = "gpui_ce_elements"
@@ -14,7 +14,6 @@ unexpected_cfgs = { level = "allow" }
 
 [dependencies]
 derive_setters = "0.1.9"
-gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "f388375d03e63d75811fa1cca3a563203b920d98", default-features = false }
-palette = { version = "0.7.6", features = ["serializing"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "94babd9d69f9efda955c070fe2022416ce93183b", default-features = false }
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 unicode-segmentation = "1.10"

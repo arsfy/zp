@@ -1,4 +1,5 @@
-use gpui::{Bounds, Pixels, Point, ShapedText, Size};
+use crate::editable_text::compat::{ShapedText, TextLayoutOptions};
+use gpui::{Bounds, Pixels, Point, Size};
 use std::sync::Arc;
 
 /// Data used across successive layout requests to gauge whether layout must be recomputed.
@@ -9,7 +10,7 @@ pub(super) struct EditableTextLayoutState {
     /// The last seen version of `storage` (for tracking when lines need to be reprocessed during layout)
     pub last_seen_storage_version: u16,
     /// Direction and alignment inputs used for this layout.
-    pub options: gpui::TextLayoutOptions,
+    pub options: TextLayoutOptions,
 }
 
 /// Internal state/result after the element has recomputed layout.

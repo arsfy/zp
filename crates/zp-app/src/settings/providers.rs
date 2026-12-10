@@ -326,7 +326,10 @@ impl SettingsWindow {
         );
         let id = provider.to_owned();
         let login =
-            gpui_tokio::Tokio::spawn(cx, async move { models.login(&id, interaction).await });
+            crate::gpui_tokio::Tokio::spawn(
+                cx,
+                async move { models.login(&id, interaction).await },
+            );
         let id = provider.to_owned();
         let task = cx.spawn(async move |this, cx| {
             let pump = async {
@@ -633,7 +636,7 @@ impl SettingsWindow {
             return;
         }
         let models = cx.global::<AppModels>().models.clone();
-        let listing = gpui_tokio::Tokio::spawn(cx, async move {
+        let listing = crate::gpui_tokio::Tokio::spawn(cx, async move {
             let cancel = CancellationToken::new();
             let api_key = if !typed_key.is_empty() {
                 Some(typed_key)
@@ -1073,7 +1076,7 @@ impl SettingsWindow {
                 .py_2()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(div().flex_1().child(name))
                 .child(
                     div()
@@ -1214,7 +1217,7 @@ impl SettingsWindow {
                 .border_1()
                 .border_color(colors.border)
                 .cursor_pointer()
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(
                     div()

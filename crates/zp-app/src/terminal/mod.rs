@@ -32,12 +32,11 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use futures::StreamExt as _;
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, ColorExt as _, Context, DispatchPhase,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
-    FontStyle, FontWeight, Hsla, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, Render, ScrollWheelEvent, StrikethroughStyle, Subscription,
-    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, point,
-    prelude::*, px, rgb_to_hsla, size,
+    App, AppContext as _, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
+    Hsla, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    Render, ScrollEvent, StrikethroughStyle, Subscription, Task, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, canvas, div, point, prelude::*, px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 
@@ -849,7 +848,7 @@ impl TerminalView {
         cx.emit(TerminalEvent::ContextMenu(menu, position));
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let line_height = self.metrics.borrow().cell.height;
         if line_height <= px(0.) {
             return;
@@ -1005,12 +1004,12 @@ impl TerminalView {
                         .as_ref()
                         .is_some_and(|range| range.contains(&indexed.point))
                     {
-                        Some(rgb_to_hsla(theme.colors.accent).opacity(0.45))
+                        Some(gpui::Hsla::from(theme.colors.accent).opacity(0.45))
                     } else if matches
                         .get(matches.partition_point(|range| *range.end() < indexed.point))
                         .is_some_and(|range| range.contains(&indexed.point))
                     {
-                        Some(rgb_to_hsla(theme.colors.warning).opacity(0.25))
+                        Some(gpui::Hsla::from(theme.colors.warning).opacity(0.25))
                     } else {
                         (bg != default_background).then(|| to_hsla(bg))
                     };
@@ -1040,7 +1039,7 @@ impl TerminalView {
                             .as_ref()
                             .is_some_and(|link| link.range.contains(&indexed.point))
                         {
-                            rgb_to_hsla(theme.colors.accent)
+                            gpui::Hsla::from(theme.colors.accent)
                         } else {
                             to_hsla(fg)
                         },
@@ -1146,12 +1145,7 @@ impl TerminalView {
                             cx,
                         );
                     } else if !focused {
-                        window.paint_quad(
-                            gpui::PaintQuad::new(bounds)
-                                .border_widths(1f32)
-                                .border_color(color)
-                                .border_style(gpui::BorderStyle::Solid),
-                        );
+                        window.paint_quad(gpui::outline(bounds, color, gpui::BorderStyle::Solid));
                     } else {
                         match cursor.shape {
                             CursorShape::Beam => window.paint_quad(quad_fill(
@@ -1275,16 +1269,15 @@ fn paint_text(
             thickness: px(1.),
             color: Some(style.color),
         }),
-        letter_spacing: None,
     };
     let shaped = window
         .text_system()
-        .shape_line(text.to_owned().into(), font_size, &[run]);
+        .shape_line(text.to_owned().into(), font_size, &[run], None);
     let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
 }
 
 fn quad_fill(bounds: Bounds<Pixels>, color: Hsla) -> gpui::PaintQuad {
-    gpui::PaintQuad::new(bounds).background(color)
+    gpui::fill(bounds, color)
 }
 
 fn window_size(grid: GridSize, cell: gpui::Size<Pixels>) -> WindowSize {
@@ -1346,19 +1339,22 @@ impl Render for TerminalView {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-                    .on_mouse_move_all(move |event, phase, _, window, cx| {
-                        if phase == DispatchPhase::Bubble {
-                            let _ =
-                                movement.update(cx, |view, cx| view.mouse_move(event, window, cx));
-                        }
-                    })
-                    .on_mouse_up_all(move |event, phase, _, window, cx| {
-                        if phase == DispatchPhase::Bubble {
-                            let _ = release.update(cx, |view, cx| view.mouse_up(event, window, cx));
-                        }
-                    })
+                    .child(crate::ui::on_window_mouse(
+                        move |event, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = movement
+                                    .update(cx, |view, cx| view.mouse_move(event, window, cx));
+                            }
+                        },
+                        move |event, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ =
+                                    release.update(cx, |view, cx| view.mouse_up(event, window, cx));
+                            }
+                        },
+                    ))
                     .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
-                    .on_scroll_wheel(cx.listener(Self::scroll))
+                    .on_scroll(cx.listener(Self::scroll))
                     .cursor_text()
                     .when(self.hovered_link.is_some(), |this| this.cursor_pointer())
                     .when_some(self.hovered_link.as_ref(), |this, link| {

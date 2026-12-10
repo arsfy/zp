@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     AnyElement, App, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, IntoElement, Pixels, Point, Render, Subscription, Window, anchored, deferred, div,
-    prelude::*, px, rgb_to_hsla, svg,
+    prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use zp_core::app_state::PanelLayout;
@@ -896,7 +896,7 @@ impl ProjectWindow {
             .justify_center()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover_style(move |s| s.bg(hover))
+            .hover(move |s| s.bg(hover))
             .tooltip(crate::ui::tooltip(if open {
                 "Hide Session List"
             } else {
@@ -1036,7 +1036,7 @@ impl ProjectWindow {
                                     .justify_center()
                                     .rounded(px(4.))
                                     .cursor_pointer()
-                                    .hover_style(move |s| s.bg(colors.surface_hover))
+                                    .hover(move |s| s.bg(colors.surface_hover))
                                     .tooltip(crate::ui::tooltip(format!(
                                         "Changes ({changed_files} file{} changed)",
                                         if changed_files == 1 { "" } else { "s" }
@@ -1068,7 +1068,7 @@ impl ProjectWindow {
                                 .id("status-restricted")
                                 .cursor_pointer()
                                 .text_color(colors.warning)
-                                .hover_style(|s| s.text_color(colors.text))
+                                .hover(|s| s.text_color(colors.text))
                                 .child("Restricted Mode")
                                 .tooltip(crate::ui::tooltip(
                                     "The project's instructions and settings are ignored. Click to review.",
@@ -1140,7 +1140,7 @@ impl ProjectWindow {
                                     div().key_context("RenameInput").child(
                                         text_input("rename-input")
                                             .state(rename.input.downgrade())
-                                            .caret_color(rgb_to_hsla(colors.text))
+                                            .caret_color(gpui::Hsla::from(colors.text))
                                             .px_2()
                                             .py_1()
                                             .w_full()

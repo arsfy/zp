@@ -508,7 +508,7 @@ impl SettingsWindow {
                     .border_1()
                     .border_color(colors.border)
                     .cursor_pointer()
-                    .hover_style(|s| s.bg(colors.surface_hover))
+                    .hover(|s| s.bg(colors.surface_hover))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("agy"))
                     .child(
                         div()

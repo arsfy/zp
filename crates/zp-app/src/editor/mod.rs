@@ -12,12 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, CaretPosition, ClipboardItem, ColorExt as _, ContentMask, Context, CursorStyle,
-    DispatchPhase, Edges, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Font, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
-    ShapedLine, SharedString, TextAlign, TextSelectionKind, UTF16Selection, UnderlineStyle, Window,
-    canvas, div, point, prelude::*, px, rgb_to_hsla, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase,
+    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
+    HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString, TextAlign,
+    UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use gpui_elements::editable_text::actions as text_actions;
 use zp_core::diff::{FullDiff, FullUnifiedRow, LineKind};
@@ -49,29 +48,15 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(400);
 
 fn shaped_x_for_byte(shaped: &ShapedLine, byte_idx: usize) -> Pixels {
-    shaped
-        .platform_layout
-        .caret_bounds(
-            CaretPosition::attached_to_next_cluster(byte_idx.min(shaped.len())),
-            px(ROW_HEIGHT),
-        )
-        .map_or(Pixels::ZERO, |b| b.origin.x)
+    shaped.x_for_index(byte_idx.min(shaped.len()))
 }
 
 fn shaped_closest_byte_for_x(shaped: &ShapedLine, x: Pixels) -> usize {
-    match shaped
-        .platform_layout
-        .caret_from_pixel_point(point(x, px(0.)), px(ROW_HEIGHT))
-    {
-        Ok(c) | Err(c) => c.index,
-    }
+    shaped.closest_index_for_x(x)
 }
 
 fn content_mask(bounds: Bounds<Pixels>) -> ContentMask<Pixels> {
-    ContentMask {
-        bounds,
-        fade_out: Edges::default(),
-    }
+    ContentMask { bounds }
 }
 
 /// How [`Editor`] presents its buffer.
@@ -526,11 +511,11 @@ impl Editor {
         let raw = self.buffer.line(row);
         let expanded = expand_tabs(raw);
         let base_font = crate::ui::mono_font(cx.theme().metrics.mono_font.clone());
-        let color = rgb_to_hsla(cx.theme().colors.text);
+        let color = gpui::Hsla::from(cx.theme().colors.text);
         let runs = build_text_runs(expanded.len(), &base_font, color, &[]);
         window
             .text_system()
-            .shape_line(expanded.into_owned().into(), px(FONT_SIZE), &runs)
+            .shape_line(expanded.into_owned().into(), px(FONT_SIZE), &runs, None)
     }
 
     fn cursor_x_on_line(&self, pt: TextPoint, window: &Window, cx: &App) -> f32 {
@@ -572,7 +557,7 @@ impl Editor {
 
     // ----- mouse & scroll handling -----------------------------------------------------
 
-    fn on_scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let (dx, dy) = match event.delta {
             ScrollDelta::Pixels(p) => (-p.x, -p.y),
             ScrollDelta::Lines(l) => (-px(l.x * 24.), -px(l.y * ROW_HEIGHT * 3.)),
@@ -639,13 +624,15 @@ impl Editor {
         let runs = build_text_runs(
             expanded.len(),
             &base_font,
-            rgb_to_hsla(cx.theme().colors.text),
+            gpui::Hsla::from(cx.theme().colors.text),
             &[],
         );
-        let shaped =
-            window
-                .text_system()
-                .shape_line(expanded.into_owned().into(), px(FONT_SIZE), &runs);
+        let shaped = window.text_system().shape_line(
+            expanded.into_owned().into(),
+            px(FONT_SIZE),
+            &runs,
+            None,
+        );
         let origin_x = match side {
             AuxSide::SplitLeft => g
                 .left_code_bounds
@@ -1231,7 +1218,7 @@ impl Render for Editor {
             .track_focus(&focus_handle)
             .size_full()
             .overflow_hidden()
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.on_scroll(event, cx);
             }))
             .on_mouse_down(
@@ -1429,18 +1416,18 @@ impl Editor {
             )
             .map_or(px(7.5), |s| s.width);
 
-        let text_hsla = rgb_to_hsla(colors.text);
-        let muted_hsla = rgb_to_hsla(colors.text_muted);
-        let added_fg = rgb_to_hsla(colors.success);
-        let removed_fg = rgb_to_hsla(colors.error);
-        let added_bg = rgb_to_hsla(colors.success.opacity(0.14));
-        let removed_bg = rgb_to_hsla(colors.error.opacity(0.14));
-        let filler_bg = rgb_to_hsla(colors.text_muted.opacity(0.06));
-        let active_line_bg = rgb_to_hsla(colors.surface_hover.opacity(0.45));
-        let selection_bg = rgb_to_hsla(colors.accent.opacity(0.28));
-        let caret_color = rgb_to_hsla(colors.accent);
-        let divider_color = rgb_to_hsla(colors.border);
-        let gutter_bg = rgb_to_hsla(colors.background);
+        let text_hsla = gpui::Hsla::from(colors.text);
+        let muted_hsla = gpui::Hsla::from(colors.text_muted);
+        let added_fg = gpui::Hsla::from(colors.success);
+        let removed_fg = gpui::Hsla::from(colors.error);
+        let added_bg = gpui::Hsla::from(colors.success.opacity(0.14));
+        let removed_bg = gpui::Hsla::from(colors.error.opacity(0.14));
+        let filler_bg = gpui::Hsla::from(colors.text_muted.opacity(0.06));
+        let active_line_bg = gpui::Hsla::from(colors.surface_hover.opacity(0.45));
+        let selection_bg = gpui::Hsla::from(colors.accent.opacity(0.28));
+        let caret_color = gpui::Hsla::from(colors.accent);
+        let divider_color = gpui::Hsla::from(colors.border);
+        let gutter_bg = gpui::Hsla::from(colors.background);
 
         let num_width = |max_num: usize| {
             let digits = max_num.max(1).to_string().len();
@@ -1650,7 +1637,9 @@ impl Editor {
             let Some(n) = num else { return };
             let s: SharedString = n.to_string().into();
             let runs = build_text_runs(s.len(), &base_font, muted_hsla, &[]);
-            let shaped = window.text_system().shape_line(s, px(FONT_SIZE), &runs);
+            let shaped = window
+                .text_system()
+                .shape_line(s, px(FONT_SIZE), &runs, None);
             let num_x = (x + width - px(8.) - shaped.width()).max(x + px(2.));
             let _ = shaped.paint(
                 point(num_x, y),
@@ -1673,7 +1662,9 @@ impl Editor {
             }
             let s: SharedString = sign.into();
             let runs = build_text_runs(s.len(), &base_font, color, &[]);
-            let shaped = window.text_system().shape_line(s, px(FONT_SIZE), &runs);
+            let shaped = window
+                .text_system()
+                .shape_line(s, px(FONT_SIZE), &runs, None);
             let _ = shaped.paint(
                 point(x + px(2.), y),
                 px(ROW_HEIGHT),
@@ -1694,13 +1685,13 @@ impl Editor {
                         let is_active =
                             !self.read_only && sel_range.is_empty() && cursor_pt.row == buf_line;
                         if is_active {
-                            window.paint_quad(
-                                PaintQuad::new(Bounds::new(
+                            window.paint_quad(fill(
+                                Bounds::new(
                                     point(bounds.left(), row_y),
                                     size(bounds.size.width, px(ROW_HEIGHT)),
-                                ))
-                                .background(active_line_bg),
-                            );
+                                ),
+                                active_line_bg,
+                            ));
                         }
                         paint_gutter_num(
                             Some(buf_line + 1),
@@ -1739,7 +1730,7 @@ impl Editor {
                                 point(bounds.left(), row_y),
                                 size(bounds.size.width, px(ROW_HEIGHT)),
                             );
-                            window.paint_quad(PaintQuad::new(row_rect).background(removed_bg));
+                            window.paint_quad(fill(row_rect, removed_bg));
 
                             let mut gx = bounds.left();
                             if let Some(ow) = unified_old_w {
@@ -1760,6 +1751,7 @@ impl Editor {
                                 expanded.clone(),
                                 px(FONT_SIZE),
                                 &runs,
+                                None,
                             );
 
                             window.with_content_mask(
@@ -1809,15 +1801,13 @@ impl Editor {
                                 size(bounds.size.width, px(ROW_HEIGHT)),
                             );
                             if kind == LineKind::Added {
-                                window.paint_quad(PaintQuad::new(row_rect).background(added_bg));
+                                window.paint_quad(fill(row_rect, added_bg));
                             } else if !self.read_only
                                 && sel_range.is_empty()
                                 && self.aux_selection.is_none()
                                 && cursor_pt.row == buf_line
                             {
-                                window.paint_quad(
-                                    PaintQuad::new(row_rect).background(active_line_bg),
-                                );
+                                window.paint_quad(fill(row_rect, active_line_bg));
                             }
 
                             let mut gx = bounds.left();
@@ -1864,13 +1854,11 @@ impl Editor {
                         );
                         match &split_row.left {
                             None => {
-                                window.paint_quad(PaintQuad::new(left_rect).background(filler_bg));
+                                window.paint_quad(fill(left_rect, filler_bg));
                             }
                             Some(side) => {
                                 if side.kind == LineKind::Removed {
-                                    window.paint_quad(
-                                        PaintQuad::new(left_rect).background(removed_bg),
-                                    );
+                                    window.paint_quad(fill(left_rect, removed_bg));
                                 }
                                 paint_gutter_num(
                                     Some(side.number),
@@ -1903,6 +1891,7 @@ impl Editor {
                                     expanded.clone(),
                                     px(FONT_SIZE),
                                     &runs,
+                                    None,
                                 );
                                 window.with_content_mask(Some(content_mask(left_code)), |window| {
                                     self.paint_aux_row_selection(
@@ -1944,22 +1933,18 @@ impl Editor {
                         );
                         match split_row.right {
                             None => {
-                                window.paint_quad(PaintQuad::new(right_rect).background(filler_bg));
+                                window.paint_quad(fill(right_rect, filler_bg));
                             }
                             Some((new_num, kind)) => {
                                 let buf_line = new_num - 1;
                                 if kind == LineKind::Added {
-                                    window.paint_quad(
-                                        PaintQuad::new(right_rect).background(added_bg),
-                                    );
+                                    window.paint_quad(fill(right_rect, added_bg));
                                 } else if !self.read_only
                                     && sel_range.is_empty()
                                     && self.aux_selection.is_none()
                                     && cursor_pt.row == buf_line
                                 {
-                                    window.paint_quad(
-                                        PaintQuad::new(right_rect).background(active_line_bg),
-                                    );
+                                    window.paint_quad(fill(right_rect, active_line_bg));
                                 }
                                 paint_gutter_num(
                                     Some(new_num),
@@ -2006,23 +1991,23 @@ impl Editor {
 
             // Center divider in SplitDiff.
             if let Some(left_pane) = left_pane_bounds {
-                window.paint_quad(
-                    PaintQuad::new(Bounds::new(
+                window.paint_quad(fill(
+                    Bounds::new(
                         point(left_pane.right(), bounds.top()),
                         size(px(1.), bounds.size.height),
-                    ))
-                    .background(divider_color),
-                );
+                    ),
+                    divider_color,
+                ));
             } else {
                 // Subtle gutter separator in Plain mode.
                 if self.presentation == EditorPresentation::Plain {
-                    window.paint_quad(
-                        PaintQuad::new(Bounds::new(
+                    window.paint_quad(fill(
+                        Bounds::new(
                             point(right_code_bounds.left(), bounds.top()),
                             size(px(1.), bounds.size.height),
-                        ))
-                        .background(divider_color.opacity(0.4)),
-                    );
+                        ),
+                        divider_color.opacity(0.4),
+                    ));
                 }
                 let _ = gutter_bg;
             }
@@ -2038,14 +2023,15 @@ impl Editor {
                     0.
                 };
                 let thumb_y = bounds.top() + track_travel * scroll_progress;
-                window.paint_quad(
-                    PaintQuad::new(Bounds::new(
+                let mut thumb = fill(
+                    Bounds::new(
                         point(bounds.right() - px(7.), thumb_y),
                         size(px(5.), thumb_h),
-                    ))
-                    .corner_radii(gpui::Corners::all(px(2.5)))
-                    .background(muted_hsla.opacity(0.32)),
+                    ),
+                    muted_hsla.opacity(0.32),
                 );
+                thumb.corner_radii = gpui::Corners::all(px(2.5));
+                window.paint_quad(thumb);
             }
         });
 
@@ -2088,7 +2074,7 @@ impl Editor {
         let runs = build_text_runs(expanded.len(), base_font, text_hsla, hl);
         let shaped = window
             .text_system()
-            .shape_line(expanded.clone(), px(FONT_SIZE), &runs);
+            .shape_line(expanded.clone(), px(FONT_SIZE), &runs, None);
 
         window.with_content_mask(Some(content_mask(clip_bounds)), |window| {
             // Paint buffer selection overlapping this line.
@@ -2115,13 +2101,13 @@ impl Editor {
                         x1 += px(6.);
                     }
                     if x1 > x0 {
-                        window.paint_quad(
-                            PaintQuad::new(Bounds::new(
+                        window.paint_quad(fill(
+                            Bounds::new(
                                 point(code_origin_x + x0, row_y),
                                 size(x1 - x0, px(ROW_HEIGHT)),
-                            ))
-                            .background(selection_bg),
-                        );
+                            ),
+                            selection_bg,
+                        ));
                     }
                 }
             }
@@ -2159,13 +2145,13 @@ impl Editor {
                         color: Some(text_hsla),
                         wavy: false,
                     };
-                    window.paint_quad(
-                        PaintQuad::new(Bounds::new(
+                    window.paint_quad(fill(
+                        Bounds::new(
                             point(code_origin_x + mx0, row_y + px(ROW_HEIGHT - 2.)),
                             size(mx1 - mx0, px(1.5)),
-                        ))
-                        .background(caret_color),
-                    );
+                        ),
+                        caret_color,
+                    ));
                 }
             }
 
@@ -2180,20 +2166,19 @@ impl Editor {
                 );
                 *caret_out = Some(c_bounds);
                 if is_focused && self.caret_visible {
-                    window.paint_quad(PaintQuad::new(c_bounds).background(caret_color));
+                    window.paint_quad(fill(c_bounds, caret_color));
                 } else if !is_focused {
-                    window.paint_quad(
-                        PaintQuad::new(Bounds::new(
+                    window.paint_quad(fill(
+                        Bounds::new(
                             point(code_origin_x + cx_off, row_y + px(2.)),
                             size(px(1.5), px(ROW_HEIGHT - 4.)),
-                        ))
-                        .background(caret_color.opacity(0.35)),
-                    );
+                        ),
+                        caret_color.opacity(0.35),
+                    ));
                 }
             }
         });
 
-        let _ = TextSelectionKind::Word;
         PaintedRow {
             display_row,
             buffer_line: Some(buf_line),
@@ -2244,13 +2229,13 @@ impl Editor {
             x1 += px(6.);
         }
         if x1 > x0 {
-            window.paint_quad(
-                PaintQuad::new(Bounds::new(
+            window.paint_quad(fill(
+                Bounds::new(
                     point(code_origin_x + x0, row_y),
                     size(x1 - x0, px(ROW_HEIGHT)),
-                ))
-                .background(selection_bg),
-            );
+                ),
+                selection_bg,
+            ));
         }
     }
 }

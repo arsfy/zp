@@ -121,8 +121,8 @@ gpui::actions!(
 /// | ShowCharacterPalette  |             | ctrl + space              | cmd + space      |
 ///
 /// TODO: Collection does not supply a way to unbind a default keystroke
-pub fn default_bindings() -> gpui::ActionBindingCollection {
-    let mut bindings = gpui::ActionBindingCollection::default()
+pub fn default_bindings() -> crate::editable_text::compat::ActionBindingCollection {
+    let mut bindings = crate::editable_text::compat::ActionBindingCollection::default()
         .with::<DeleteLeft>("backspace")
         .with::<DeleteRight>("delete")
         .with::<Tab>("tab")

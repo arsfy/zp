@@ -3,8 +3,8 @@
 
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, AppContext as _, ColorExt as _, Context, ElementId, Entity, Focusable as _,
-    FontWeight, IntoElement, Window, div, prelude::*, px, rgb_to_hsla,
+    AnyElement, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight,
+    IntoElement, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use serde_json::Value;
@@ -217,7 +217,7 @@ impl ConversationView {
                 .text_size(px(12.))
                 .border_1()
                 .border_color(colors.border)
-                .hover_style(|s| s.bg(colors.surface_hover))
+                .hover(|s| s.bg(colors.surface_hover))
                 .child(label)
         };
         let single = card.questions.len() == 1;
@@ -241,7 +241,7 @@ impl ConversationView {
                         .border_color(if picked { accent } else { colors.border })
                         .when(picked, |this| this.bg(accent.opacity(0.1)))
                         .cursor_pointer()
-                        .hover_style(|s| s.bg(colors.surface_hover))
+                        .hover(|s| s.bg(colors.surface_hover))
                         .child(choice_mark(question.multi_select, picked, cx))
                         .child(
                             div()
@@ -287,8 +287,8 @@ impl ConversationView {
                         ))
                         .state(card.texts[q].downgrade())
                         .placeholder(placeholder)
-                        .placeholder_color(rgb_to_hsla(colors.text_muted))
-                        .caret_color(rgb_to_hsla(colors.text))
+                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                        .caret_color(gpui::Hsla::from(colors.text))
                         .w_full()
                         .px_2()
                         .py_1()
@@ -382,17 +382,13 @@ impl ConversationView {
                                 .flex()
                                 .flex_col()
                                 .child(
-                                    div()
-                                        .text_color(colors.text_muted)
-                                        .child(
-                                            expand_tabs(&question.question, TAB_WIDTH).into_owned(),
-                                        ),
+                                    div().text_color(colors.text_muted).child(
+                                        expand_tabs(&question.question, TAB_WIDTH).into_owned(),
+                                    ),
                                 )
                                 .child(match answer {
-                                    Some(answer) => div().child(format!(
-                                        "→ {}",
-                                        expand_tabs(&answer, TAB_WIDTH)
-                                    )),
+                                    Some(answer) => div()
+                                        .child(format!("→ {}", expand_tabs(&answer, TAB_WIDTH))),
                                     None => div()
                                         .italic()
                                         .text_color(colors.text_muted)

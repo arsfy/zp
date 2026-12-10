@@ -39,23 +39,50 @@ pub(crate) fn saved_state(cx: &mut TestAppContext, data: &TempDir) -> AppState {
     AppState::load(&zp_core::paths::state_file(data.path()))
 }
 
+pub(crate) fn open_project_sync(
+    cx: &mut TestAppContext,
+    path: &Path,
+    replace: Option<gpui::AnyWindowHandle>,
+) -> anyhow::Result<gpui::WindowHandle<crate::project::ProjectWindow>> {
+    let task = cx.update(|cx| workspace::open_project(path, replace, cx));
+    cx.run_until_parked();
+    futures::FutureExt::now_or_never(task).expect("open_project task finished")
+}
+
+pub(crate) fn open_welcome_sync(
+    cx: &mut TestAppContext,
+) -> anyhow::Result<gpui::WindowHandle<crate::welcome::WelcomeView>> {
+    let task = cx.update(workspace::open_welcome);
+    cx.run_until_parked();
+    futures::FutureExt::now_or_never(task).expect("open_welcome task finished")
+}
+
+pub(crate) fn open_settings_sync(
+    cx: &mut TestAppContext,
+    page: crate::settings::Page,
+) -> Option<gpui::WindowHandle<crate::settings::SettingsWindow>> {
+    let task = cx.update(|cx| crate::settings::SettingsWindow::open_at(page, cx));
+    cx.run_until_parked();
+    futures::FutureExt::now_or_never(task).expect("open_settings task finished")
+}
+
+fn restore_sync(cx: &mut TestAppContext) -> anyhow::Result<()> {
+    let task = cx.update(workspace::restore);
+    cx.run_until_parked();
+    futures::FutureExt::now_or_never(task).expect("restore task finished")
+}
+
 #[gpui::test]
 fn one_window_per_project(cx: &mut TestAppContext) {
     let data = setup(cx, None);
     let (_a_dir, a) = project_dir();
     let (_b_dir, b) = project_dir();
 
-    let first = cx
-        .update(|cx| workspace::open_project(&a, None, cx))
-        .unwrap();
+    let first = open_project_sync(cx, &a, None).unwrap();
     // The same directory through another spelling focuses the existing window.
-    let again = cx
-        .update(|cx| workspace::open_project(&a.join("."), None, cx))
-        .unwrap();
+    let again = open_project_sync(cx, &a.join("."), None).unwrap();
     assert_eq!(first.window_id(), again.window_id());
-    let other = cx
-        .update(|cx| workspace::open_project(&b, None, cx))
-        .unwrap();
+    let other = open_project_sync(cx, &b, None).unwrap();
     assert_ne!(first.window_id(), other.window_id());
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
@@ -73,9 +100,7 @@ fn one_window_per_project(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(recent, [b.as_path(), a.as_path()]);
 
-    let error = cx
-        .update(|cx| workspace::open_project(Path::new("/definitely/not/here"), None, cx))
-        .unwrap_err();
+    let error = open_project_sync(cx, Path::new("/definitely/not/here"), None).unwrap_err();
     assert!(format!("{error:#}").starts_with("Cannot open /definitely/not/here"));
 }
 
@@ -84,12 +109,8 @@ fn closing_windows_and_restoring(cx: &mut TestAppContext) {
     let data = setup(cx, None);
     let (_a_dir, a) = project_dir();
     let (_b_dir, b) = project_dir();
-    let first = cx
-        .update(|cx| workspace::open_project(&a, None, cx))
-        .unwrap();
-    let second = cx
-        .update(|cx| workspace::open_project(&b, None, cx))
-        .unwrap();
+    let first = open_project_sync(cx, &a, None).unwrap();
+    let second = open_project_sync(cx, &b, None).unwrap();
     cx.run_until_parked();
 
     // Closing one of several windows forgets it…
@@ -126,8 +147,7 @@ fn restores_previous_windows_or_shows_welcome(cx: &mut TestAppContext) {
     state.project_mut(&a).layout.sidebar_width = 333.0;
     let data = setup(cx, Some(state));
 
-    cx.update(workspace::restore).unwrap();
-    cx.run_until_parked();
+    restore_sync(cx).unwrap();
     assert_eq!(cx.windows().len(), 2);
     assert_eq!(cx.update(|cx| Workspaces::welcome_count(cx)), 0);
     let window = cx.update(|cx| Workspaces::project_window(&a, cx)).unwrap();
@@ -141,8 +161,7 @@ fn restores_previous_windows_or_shows_welcome(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shows_welcome_without_previous_windows(cx: &mut TestAppContext) {
     let _data = setup(cx, None);
-    cx.update(workspace::restore).unwrap();
-    cx.run_until_parked();
+    restore_sync(cx).unwrap();
     assert_eq!(cx.windows().len(), 1);
     assert_eq!(cx.update(|cx| Workspaces::welcome_count(cx)), 1);
 }
@@ -151,8 +170,7 @@ fn shows_welcome_without_previous_windows(cx: &mut TestAppContext) {
 fn open_folder_from_welcome_replaces_it(cx: &mut TestAppContext) {
     let data = setup(cx, None);
     let (_dir, project) = project_dir();
-    let welcome = cx.update(workspace::open_welcome).unwrap();
-    cx.run_until_parked();
+    let welcome = open_welcome_sync(cx).unwrap();
 
     cx.dispatch_action(welcome.into(), OpenFolder);
     cx.run_until_parked();
@@ -175,9 +193,7 @@ fn open_folder_switches_the_current_project_and_recovers_its_draft(cx: &mut Test
     let data = setup(cx, None);
     let (_a_dir, a) = project_dir();
     let (_b_dir, b) = project_dir();
-    let window = cx
-        .update(|cx| workspace::open_project(&a, None, cx))
-        .unwrap();
+    let window = open_project_sync(cx, &a, None).unwrap();
     let original = window.root(cx).unwrap();
     cx.run_until_parked();
     let bounds = window
@@ -286,12 +302,8 @@ fn open_folder_focuses_a_project_that_is_already_open(cx: &mut TestAppContext) {
     let _data = setup(cx, None);
     let (_a_dir, a) = project_dir();
     let (_b_dir, b) = project_dir();
-    let first = cx
-        .update(|cx| workspace::open_project(&a, None, cx))
-        .unwrap();
-    let second = cx
-        .update(|cx| workspace::open_project(&b, None, cx))
-        .unwrap();
+    let first = open_project_sync(cx, &a, None).unwrap();
+    let second = open_project_sync(cx, &b, None).unwrap();
     cx.run_until_parked();
 
     cx.dispatch_action(first.into(), OpenFolder);
@@ -320,9 +332,7 @@ fn status_button_and_keyboard_toggle_panels_and_persist_layout(cx: &mut TestAppC
 
     let data = setup(cx, None);
     let (_dir, project) = project_dir();
-    let window = cx
-        .update(|cx| workspace::open_project(&project, None, cx))
-        .unwrap();
+    let window = open_project_sync(cx, &project, None).unwrap();
     cx.run_until_parked();
     let layout = |cx: &mut TestAppContext| {
         window
@@ -364,9 +374,7 @@ fn reopens_at_the_remembered_position(cx: &mut TestAppContext) {
         mode: WindowMode::Windowed,
     });
     let _data = setup(cx, Some(state));
-    let window = cx
-        .update(|cx| workspace::open_project(&project, None, cx))
-        .unwrap();
+    let window = open_project_sync(cx, &project, None).unwrap();
     let bounds = window
         .update(cx, |_, window, _| window.window_bounds())
         .unwrap();
@@ -384,9 +392,7 @@ fn panels_resize_by_dragging_their_border(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, VisualTestContext};
     let _data = setup(cx, None);
     let (_dir, project) = project_dir();
-    let window = cx
-        .update(|cx| workspace::open_project(&project, None, cx))
-        .unwrap();
+    let window = open_project_sync(cx, &project, None).unwrap();
     cx.run_until_parked();
     cx.dispatch_action(window.into(), crate::actions::ToggleRightPanel);
     cx.run_until_parked();

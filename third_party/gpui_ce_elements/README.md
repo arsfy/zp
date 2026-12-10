@@ -1,8 +1,9 @@
 # gpui_ce_elements (patched)
 
 A copy of `crates/gpui_elements` from [gpui-ce](https://github.com/gpui-ce/gpui-ce) at rev
-`f388375d03e63d75811fa1cca3a563203b920d98` (Apache-2.0, see `LICENSE.md`). The workspace
-uses it in place of the git crate through `[patch]`.
+`f388375d03e63d75811fa1cca3a563203b920d98` (Apache-2.0, see `LICENSE.md`), adapted to build
+against official [GPUI](https://github.com/zed-industries/gpui) because official GPUI does not
+ship a `gpui_elements` crate.
 
 ## Local changes
 
@@ -22,5 +23,5 @@ works at the caret, not only at the end of the text).
 can measure the field at several widths in one frame. A cache hit must match the document
 currently stored for painting so that redraws keep the same wrapping at the same width.
 
-When upgrading gpui-ce, check whether upstream includes these changes before removing this
-directory and the `[patch]` entry.
+If official GPUI gains a built-in editable text element in the future, check whether it
+covers these behaviors before removing this directory.

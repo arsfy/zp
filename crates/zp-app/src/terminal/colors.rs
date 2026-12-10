@@ -3,7 +3,7 @@
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
-use gpui::{Hsla, Rgba, rgb_to_hsla};
+use gpui::{Hsla, Rgba};
 
 /// VS Code's dark terminal colors.
 const DARK: [u32; 16] = [
@@ -27,14 +27,14 @@ fn rgb(value: u32) -> Rgb {
 fn to_rgb(color: Rgba) -> Rgb {
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgb {
-        r: channel(color.red),
-        g: channel(color.green),
-        b: channel(color.blue),
+        r: channel(color.r),
+        g: channel(color.g),
+        b: channel(color.b),
     }
 }
 
 pub fn to_hsla(color: Rgb) -> Hsla {
-    rgb_to_hsla(gpui::rgb(
+    gpui::Hsla::from(gpui::rgb(
         u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b),
     ))
 }

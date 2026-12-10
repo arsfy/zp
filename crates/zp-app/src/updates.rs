@@ -125,7 +125,7 @@ pub fn check(manual: bool, cx: &mut App) {
     set_state(UpdateState::Checking, cx);
     let url = feed_url(cx);
     let selected = channel(cx);
-    let task = gpui_tokio::Tokio::spawn(cx, async move {
+    let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
         let platform = zp_core::update::platform_key();
         let result = tokio::select! {
             _ = cancel.cancelled() => Err(anyhow::anyhow!("update check cancelled")),
@@ -387,7 +387,7 @@ fn download(update: Update, cx: &mut App) {
     );
     let (sender, mut events) = futures::channel::mpsc::unbounded();
     let asset = update.asset.clone();
-    let task = gpui_tokio::Tokio::spawn(cx, async move {
+    let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
         // Coalesce progress so fast downloads cannot flood the UI event queue.
         let progress_sender = sender.clone();
         let percent = std::sync::atomic::AtomicU64::new(101);
@@ -462,7 +462,7 @@ fn apply(update: Update, path: PathBuf, cx: &mut App) {
         // Hashing the package takes a while: off the UI thread, and the Update button
         // shows Installing meanwhile so it cannot start another verification.
         set_state(UpdateState::Installing, cx);
-        let task = gpui_tokio::Tokio::spawn(cx, {
+        let task = crate::gpui_tokio::Tokio::spawn(cx, {
             let (path, asset) = (path.clone(), update.asset.clone());
             async move {
                 tokio::task::spawn_blocking(move || zp_core::update::verify_download(&path, &asset))
@@ -489,7 +489,7 @@ fn apply(update: Update, path: PathBuf, cx: &mut App) {
         .flatten();
     let ready = (update.clone(), path.clone());
     set_state(UpdateState::Installing, cx);
-    let task = gpui_tokio::Tokio::spawn(cx, async move {
+    let task = crate::gpui_tokio::Tokio::spawn(cx, async move {
         tokio::task::spawn_blocking(move || install::prepare(&update, &path, bundle.as_deref()))
             .await?
     });

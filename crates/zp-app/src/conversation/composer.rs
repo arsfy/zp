@@ -877,7 +877,10 @@ impl ConversationView {
         cx.emit(ConversationEvent::StatusChanged);
         cx.notify();
         let task =
-            gpui_tokio::Tokio::spawn(cx, async move { coding.compact(focus.as_deref()).await });
+            crate::gpui_tokio::Tokio::spawn(
+                cx,
+                async move { coding.compact(focus.as_deref()).await },
+            );
         self.run_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {

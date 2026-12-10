@@ -184,7 +184,8 @@ impl ProjectWindow {
                                 crate::settings::SettingsWindow::open_at(
                                     crate::settings::Page::Mcp,
                                     cx,
-                                );
+                                )
+                                .detach();
                             }
                             WindowCommand::Reload => this.reload_resources(cx),
                         }
@@ -268,7 +269,7 @@ impl ProjectWindow {
             .position(|tab| tab.conversation.entity_id() == conversation)
         {
             self.activate_tab(index, window, cx);
-            window.activate();
+            window.activate_window();
         }
     }
 
@@ -937,7 +938,7 @@ impl ProjectWindow {
                 .when(!active, |this| {
                     this.border_b_1()
                         .text_color(colors.text_muted)
-                        .hover_style(|s| s.bg(colors.surface_hover))
+                        .hover(|s| s.bg(colors.surface_hover))
                 })
                 .child(
                     div()
@@ -979,8 +980,8 @@ impl ProjectWindow {
                             .rounded(px(3.))
                             .text_color(colors.text_muted)
                             .invisible()
-                            .group_hover_style(group, |s| s.visible())
-                            .hover_style(|s| s.bg(colors.surface_hover).text_color(colors.text))
+                            .group_hover(group, |s| s.visible())
+                            .hover(|s| s.bg(colors.surface_hover).text_color(colors.text))
                             .child("×")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -1018,7 +1019,7 @@ impl ProjectWindow {
                     },
                     |dragged, _, _, cx| cx.new(|_| TabGhost(dragged.title.clone())),
                 )
-                .on_drag_over::<DraggedTab>(move |style, _, _, _| {
+                .drag_over::<DraggedTab>(move |style, _, _, _| {
                     style.border_l_2().border_color(gpui::blue())
                 })
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
@@ -1075,7 +1076,7 @@ impl ProjectWindow {
                     .justify_center()
                     .text_color(colors.text_muted)
                     .cursor_pointer()
-                    .hover_style(|s| s.text_color(colors.text))
+                    .hover(|s| s.text_color(colors.text))
                     .child("+")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let session = new_session(&this.root, cx);
@@ -1106,7 +1107,7 @@ impl ProjectWindow {
                         colors.text_muted
                     })
                     .when(tree_open, |this| this.bg(colors.surface_hover))
-                    .hover_style(|s| s.text_color(colors.text))
+                    .hover(|s| s.text_color(colors.text))
                     .child("Tree")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(conversation) = &shown_conversation {

@@ -180,7 +180,7 @@ impl Render for ContextMenu {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .when(*destructive, |this| this.text_color(colors.error))
-                        .hover_style(|s| s.bg(colors.surface_hover))
+                        .hover(|s| s.bg(colors.surface_hover))
                         .when(toggles, |this| {
                             this.child(
                                 div()

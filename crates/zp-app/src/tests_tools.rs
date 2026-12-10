@@ -662,7 +662,9 @@ fn a_subagent_with_write_access_asks_on_its_card_and_its_changes_are_diffed_and_
 
     // The child's first change waits for the user on the subagent's card.
     wait_until(cx, |cx| {
-        conversation.read_with(cx, |view, _| view.pending_approvals().next().is_some())
+        conversation.read_with(cx, |view, _| {
+            view.pending_approvals().next().is_some() && view.transcript().assistant(1).is_some()
+        })
     });
     let call_id = conversation.read_with(cx, |view, _| {
         view.transcript()

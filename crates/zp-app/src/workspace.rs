@@ -178,21 +178,22 @@ pub(crate) fn window_options(
 ) -> WindowOptions {
     let cascade = cx.windows().len();
     let (bounds, display) = placement(geometry, default, cascade, cx);
-    let mut options = WindowOptions::new()
-        .window_bounds(Some(bounds))
-        .window_min_size(Some(size(px(min.0), px(min.1))))
-        .titlebar(Some(TitlebarOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(min.0), px(min.1))),
+        titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: ui::CUSTOM_TITLE_BAR,
             traffic_light_position: ui::CUSTOM_TITLE_BAR
                 .then(|| point(px(ui::TRAFFIC_LIGHTS.0), px(ui::TRAFFIC_LIGHTS.1))),
-        }))
-        .app_id(Some(APP_ID.to_owned()));
-    // With a transparent titlebar the frame equals the content, so saved bounds
-    // round-trip exactly; our title row moves the window itself.
-    options.app_owns_titlebar_drag = ui::CUSTOM_TITLE_BAR;
-    options.display_id = display;
-    options
+        }),
+        app_id: Some(APP_ID.to_owned()),
+        // With a transparent titlebar the frame equals the content, so saved bounds
+        // round-trip exactly; our title row moves the window itself.
+        app_owns_titlebar_drag: ui::CUSTOM_TITLE_BAR,
+        display_id: display,
+        ..Default::default()
+    }
 }
 
 // ----- opening and closing ---------------------------------------------------------------
@@ -203,20 +204,24 @@ pub fn open_project(
     path: &Path,
     replace: Option<AnyWindowHandle>,
     cx: &mut App,
-) -> Result<WindowHandle<ProjectWindow>> {
-    let root = zp_core::project::normalize_project_path(path)
-        .with_context(|| format!("Cannot open {}", path.display()))?;
+) -> gpui::Task<Result<WindowHandle<ProjectWindow>>> {
+    let root = match zp_core::project::normalize_project_path(path)
+        .with_context(|| format!("Cannot open {}", path.display()))
+    {
+        Ok(root) => root,
+        Err(error) => return gpui::Task::ready(Err(error)),
+    };
     AppStore::update(cx, |state| state.touch_recent(&root));
 
     if let Some(existing) = Workspaces::project_window(&root, cx) {
         let replaced = replace.filter(|window| Workspaces::is_welcome(*window, cx));
         cx.defer(move |cx| {
-            let _ = existing.update(cx, |_, window, _| window.activate());
+            let _ = existing.update(cx, |_, window, _| window.activate_window());
             if let Some(replaced) = replaced {
                 let _ = replaced.update(cx, |_, window, _| window.remove_window());
             }
         });
-        return Ok(existing);
+        return gpui::Task::ready(Ok(existing));
     }
 
     let geometry = AppStore::state(cx).project(&root).window;
@@ -228,24 +233,29 @@ pub fn open_project(
         cx,
     );
     let window_root = root.clone();
-    let handle = cx.open_window(options, move |window, cx| {
+    let open = cx.open_window(options, move |window, cx| {
         cx.new(|cx| ProjectWindow::new(window_root, window, cx))
-    })?;
-    cx.global_mut::<Workspaces>()
-        .projects
-        .insert(root.clone(), handle);
-    AppStore::update(cx, |state| state.mark_open(&root));
+    });
+    cx.spawn(async move |cx| {
+        let handle = open.await?;
+        cx.update(|cx| {
+            cx.global_mut::<Workspaces>()
+                .projects
+                .insert(root.clone(), handle);
+            AppStore::update(cx, |state| state.mark_open(&root));
 
-    if let Some(replaced) = replace.filter(|w| Workspaces::is_welcome(*w, cx)) {
-        cx.defer(move |cx| {
-            let _ = replaced.update(cx, |_, window, _| window.remove_window());
+            if let Some(replaced) = replace.filter(|w| Workspaces::is_welcome(*w, cx)) {
+                cx.defer(move |cx| {
+                    let _ = replaced.update(cx, |_, window, _| window.remove_window());
+                });
+            }
         });
-    }
-    Ok(handle)
+        Ok(handle)
+    })
 }
 
 /// Opens an empty welcome window.
-pub fn open_welcome(cx: &mut App) -> Result<WindowHandle<WelcomeView>> {
+pub fn open_welcome(cx: &mut App) -> gpui::Task<Result<WindowHandle<WelcomeView>>> {
     let geometry = AppStore::state(cx).welcome_window.clone();
     // Only the first welcome window reuses the remembered position.
     let geometry = geometry.filter(|_| cx.windows().is_empty());
@@ -256,17 +266,26 @@ pub fn open_welcome(cx: &mut App) -> Result<WindowHandle<WelcomeView>> {
         WELCOME_MIN_SIZE,
         cx,
     );
-    let handle = cx.open_window(options, |window, cx| {
+    let open = cx.open_window(options, |window, cx| {
         cx.new(|cx| WelcomeView::new(window, cx))
-    })?;
-    cx.global_mut::<Workspaces>().welcomes.push(handle);
-    Ok(handle)
+    });
+    cx.spawn(async move |cx| {
+        let handle = open.await?;
+        cx.update(|cx| {
+            cx.global_mut::<Workspaces>().welcomes.push(handle);
+        });
+        Ok(handle)
+    })
 }
 
 pub fn open_welcome_or_report(cx: &mut App) {
-    if let Err(error) = open_welcome(cx) {
-        tracing::error!(?error, "failed to open a window");
-    }
+    let task = open_welcome(cx);
+    cx.spawn(async move |_| {
+        if let Err(error) = task.await {
+            tracing::error!(?error, "failed to open a window");
+        }
+    })
+    .detach();
 }
 
 /// Opens a recent folder, replacing an active welcome window when possible.
@@ -277,31 +296,44 @@ pub fn open_recent_folder(path: &Path, cx: &mut App) {
             .last()
             .map(|window| (*window).into())
     });
-    if let Err(error) = open_project(path, replace, cx) {
-        AppStore::update(cx, |state| state.remove_recent(path));
-        report_error("Could not open folder", &error, cx);
-    } else {
-        cx.activate(true);
-    }
+    let path = path.to_path_buf();
+    let task = open_project(&path, replace, cx);
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            if let Err(error) = result {
+                AppStore::update(cx, |state| state.remove_recent(&path));
+                report_error("Could not open folder", &error, cx);
+            } else {
+                cx.activate(true);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Reopens the project windows that were open last time (skipping vanished directories),
 /// or shows the welcome window.
-pub fn restore(cx: &mut App) -> Result<()> {
+pub fn restore(cx: &mut App) -> gpui::Task<Result<()>> {
     let previous = AppStore::state(cx).open_projects.clone();
-    for path in previous {
-        if !path.is_dir() {
-            AppStore::update(cx, |state| state.mark_closed(&path));
-            continue;
+    cx.spawn(async move |cx| {
+        for path in previous {
+            if !path.is_dir() {
+                cx.update(|cx| AppStore::update(cx, |state| state.mark_closed(&path)));
+                continue;
+            }
+            let task = cx.update(|cx| open_project(&path, None, cx));
+            if let Err(error) = task.await {
+                tracing::warn!(path = %path.display(), ?error, "could not reopen project");
+            }
         }
-        if let Err(error) = open_project(&path, None, cx) {
-            tracing::warn!(path = %path.display(), ?error, "could not reopen project");
+        let empty = cx.update(|cx| cx.global::<Workspaces>().projects.is_empty());
+        if empty {
+            let task = cx.update(open_welcome);
+            task.await?;
         }
-    }
-    if cx.global::<Workspaces>().projects.is_empty() {
-        open_welcome(cx)?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Shows the folder picker, using the requesting workspace window when available.
@@ -323,15 +355,20 @@ pub fn prompt_open_folder(source: Option<AnyWindowHandle>, cx: &mut App) {
         let Some(path) = paths.into_iter().next() else {
             return;
         };
-        cx.update(|cx| {
-            let result = match source {
-                Some(source) => open_picked_folder(&path, source, cx),
-                None => open_project(&path, None, cx).map(|_| ()),
-            };
-            if let Err(error) = result {
-                report_error("Could not open folder", &error, cx);
+        let open_task = cx.update(|cx| match source {
+            Some(source) => {
+                if let Err(error) = open_picked_folder(&path, source, cx) {
+                    report_error("Could not open folder", &error, cx);
+                }
+                None
             }
+            None => Some(open_project(&path, None, cx)),
         });
+        if let Some(task) = open_task
+            && let Err(error) = task.await
+        {
+            cx.update(|cx| report_error("Could not open folder", &error, cx));
+        }
     })
     .detach();
 }
@@ -345,7 +382,7 @@ fn focus_open_project(root: &Path, source: AnyWindowHandle, cx: &mut App) -> boo
     if existing.window_id() != source.window_id() {
         let close_welcome = Workspaces::is_welcome(source, cx);
         cx.defer(move |cx| {
-            let _ = existing.update(cx, |_, window, _| window.activate());
+            let _ = existing.update(cx, |_, window, _| window.activate_window());
             if close_welcome {
                 let _ = source.update(cx, |_, window, _| window.remove_window());
             }

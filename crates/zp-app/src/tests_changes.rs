@@ -1010,7 +1010,7 @@ fn git_working_tree(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext) {
-    use gpui::{MouseButton, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
+    use gpui::{MouseButton, ScrollDelta, ScrollEvent, TouchPhase, point, px};
 
     let faux = FauxProvider::default();
     let _data = setup_models(cx, &[&faux], false);
@@ -1065,20 +1065,22 @@ fn diff_view_scrolls_sideways_and_copies_selected_lines(cx: &mut TestAppContext)
         .read_with(cx, |diff, cx| diff.point_for_text(comment, 7, cx))
         .expect("comment drawn");
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: start,
         delta: ScrollDelta::Pixels(point(px(-300.), px(0.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     visual.run_until_parked();
     let (offset, ..) = diff.read_with(&visual, |diff, cx| diff.horizontal_scroll(cx));
     assert_eq!(offset, px(-300.));
-    visual.simulate_event(ScrollWheelEvent {
+    visual.simulate_event(ScrollEvent {
         position: start,
         delta: ScrollDelta::Pixels(point(px(300.), px(0.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     visual.run_until_parked();
 

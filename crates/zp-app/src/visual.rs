@@ -107,7 +107,7 @@ pub fn run(out: PathBuf) {
         crate::init(Some(data_dir), cx);
         // Screenshots show blocks fully open or closed, not mid-way.
         cx.set_reduce_motion(true);
-        gpui_tokio::init(cx);
+        crate::gpui_tokio::init(cx);
         let mut models = Models::new();
         models.set_provider(Arc::new(faux.clone()));
         AppModels::set(models, false, cx);
@@ -2376,11 +2376,12 @@ fn git_panel(cx: &mut VisualTestAppContext, out: &std::path::Path) {
         .unwrap();
     cx.simulate_event(
         any,
-        gpui::ScrollWheelEvent {
+        gpui::ScrollEvent {
             position: point(px(600.), px(300.)),
             delta: gpui::ScrollDelta::Pixels(point(px(-400.), px(0.))),
             modifiers: Modifiers::none(),
             touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         },
     );
     pump(cx, Duration::from_millis(200));

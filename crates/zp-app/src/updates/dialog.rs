@@ -71,7 +71,7 @@ impl UpdateDialog {
             .when(!primary, |this| {
                 this.border_color(colors.border)
                     .bg(colors.background)
-                    .hover_style(move |s| s.bg(colors.surface_hover))
+                    .hover(move |s| s.bg(colors.surface_hover))
             })
             .child(self.answers[index].clone())
             .on_click(cx.listener(move |_, _, _, cx| {

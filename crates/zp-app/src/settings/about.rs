@@ -149,7 +149,7 @@ impl SettingsWindow {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .font_weight(FontWeight::MEDIUM)
-                        .hover_style(move |s| s.bg(colors.surface_hover))
+                        .hover(move |s| s.bg(colors.surface_hover))
                         .tooltip(crate::ui::tooltip(REPOSITORY_URL))
                         .child(
                             svg()
@@ -343,7 +343,7 @@ impl SettingsWindow {
                                 .font_weight(FontWeight::MEDIUM)
                         })
                         .when(!active, |this| {
-                            this.hover_style(move |s| s.bg(colors.surface_hover))
+                            this.hover(move |s| s.bg(colors.surface_hover))
                         })
                         .child(channel.label())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -544,7 +544,7 @@ fn link_action(
         .text_size(px(12.))
         .text_color(colors.accent)
         .font_weight(FontWeight::MEDIUM)
-        .hover_style(move |s| s.bg(colors.surface_hover))
+        .hover(move |s| s.bg(colors.surface_hover))
         .when_some(icon, |this, icon| {
             this.child(svg().data(icon).size(px(13.)).text_color(colors.accent))
         })
@@ -561,7 +561,7 @@ fn icon_button(id: &'static str, icon: &'static [u8], cx: &App) -> gpui::Statefu
         .justify_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .hover_style(move |s| s.bg(colors.surface_hover))
+        .hover(move |s| s.bg(colors.surface_hover))
         .child(svg().data(icon).size(px(12.)).text_color(colors.text_muted))
 }
 

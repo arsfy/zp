@@ -8,9 +8,7 @@ use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
-use gpui::{
-    AnyElement, Context, Focusable as _, IntoElement, Window, div, prelude::*, px, rgb_to_hsla, svg,
-};
+use gpui::{AnyElement, Context, Focusable as _, IntoElement, Window, div, prelude::*, px, svg};
 use gpui_elements::editable_text::text_input;
 
 use super::TerminalView;
@@ -99,7 +97,7 @@ impl TerminalView {
                 .justify_center()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .hover_style(|style| style.bg(colors.surface_hover))
+                .hover(|style| style.bg(colors.surface_hover))
                 .tooltip(crate::ui::tooltip(label))
                 .child(svg().data(data).size(px(14.)).text_color(colors.text_muted))
         };
@@ -124,8 +122,8 @@ impl TerminalView {
                     text_input("terminal-search-input")
                         .state(self.search_input.downgrade())
                         .placeholder("Find in terminal")
-                        .placeholder_color(rgb_to_hsla(colors.text_muted))
-                        .caret_color(rgb_to_hsla(colors.text))
+                        .placeholder_color(gpui::Hsla::from(colors.text_muted))
+                        .caret_color(gpui::Hsla::from(colors.text))
                         .flex_1()
                         .min_w_0()
                         .px_2()
