@@ -998,6 +998,7 @@ impl Render for SettingsWindow {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.text)
+            .font(crate::ui::ui_font())
             .text_size(font_size)
             .when(CUSTOM_TITLE_BAR, |this| {
                 this.child(

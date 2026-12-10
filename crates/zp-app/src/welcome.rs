@@ -118,6 +118,7 @@ impl Render for WelcomeView {
             .flex_col()
             .bg(colors.background)
             .text_color(colors.text)
+            .font(crate::ui::ui_font())
             .text_size(theme.metrics.font_size)
             .relative()
             .when(CUSTOM_TITLE_BAR, |this| {

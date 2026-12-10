@@ -323,7 +323,18 @@ impl EditableTextState {
         let mut text_to_insert = Cow::Borrowed(text_to_insert);
 
         if !self.layout_data.supports_multiline {
-            text_to_insert = Cow::Owned(text_to_insert.replace("\n", "").replace("\r", ""));
+            text_to_insert = Cow::Owned(
+                text_to_insert
+                    .replace(['\n', '\r'], "")
+                    .replace('\t', " "),
+            );
+        } else if text_to_insert.contains(['\t', '\r']) {
+            text_to_insert = Cow::Owned(
+                text_to_insert
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .replace('\t', "    "),
+            );
         }
 
         /* A sample implementation of max-length sampled from gpuikit

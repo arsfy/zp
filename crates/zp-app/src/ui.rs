@@ -1,9 +1,9 @@
 //! Small shared UI pieces.
 
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, ElementId, Font, IntoElement, MouseButton, Pixels,
-    Render, Rgba, SharedString, Stateful, Svg, Transformation, Window, div, font, prelude::*, px,
-    radians, svg,
+    AnyView, App, ClickEvent, Context, Div, ElementId, Font, FontFallbacks, IntoElement,
+    MouseButton, Pixels, Render, Rgba, SharedString, Stateful, Svg, Transformation, Window, div,
+    font, prelude::*, px, radians, svg,
 };
 
 use crate::theme::ActiveTheme;
@@ -266,9 +266,10 @@ impl Render for TextTooltip {
             .border_color(colors.border)
             .bg(colors.surface)
             .shadow_md()
+            .font(ui_font())
             .text_size(px(12.))
             .text_color(colors.text)
-            .child(self.0.clone())
+            .child(expand_tabs(&self.0, TAB_WIDTH).into_owned())
     }
 }
 
@@ -282,9 +283,36 @@ pub fn tooltip(
 
 const ICON_DISCLOSURE: &[u8] = include_bytes!("../../../assets/icons/chevron-right.svg");
 
+/// Fallback font families appended to UI and monospace fonts.
+///
+/// On macOS, gpui-ce's Parley text system does not include `PingFang SC` in its default
+/// fallback list and picks a Japanese font for `Han`, causing Simplified-Chinese-only
+/// characters (like `杂`) to render as `.notdef`.
+pub fn default_font_fallbacks() -> Option<FontFallbacks> {
+    if cfg!(target_os = "macos") {
+        Some(FontFallbacks::from_fonts(vec![
+            "PingFang SC".to_owned(),
+            "PingFang TC".to_owned(),
+            "PingFang HK".to_owned(),
+            "Hiragino Sans".to_owned(),
+        ]))
+    } else {
+        None
+    }
+}
+
 /// The font of ordinary UI text (the platform's system font).
 pub fn ui_font() -> Font {
-    font(".SystemUIFont")
+    let mut ui = font(".SystemUIFont");
+    ui.fallbacks = default_font_fallbacks();
+    ui
+}
+
+/// A monospace font with the default CJK fallbacks attached.
+pub fn mono_font(family: impl Into<SharedString>) -> Font {
+    let mut mono = font(family);
+    mono.fallbacks = default_font_fallbacks();
+    mono
 }
 
 /// How far below the middle of its line box the baseline of `font` at `size` sits.
@@ -337,25 +365,34 @@ pub fn disclosure_icon(openness: f32, color: Rgba, text: (&Font, Pixels), cx: &A
 pub const TAB_WIDTH: usize = 4;
 pub const TERMINAL_TAB_WIDTH: usize = 8;
 
-/// Text as drawn: tabs become spaces up to the next tab stop, every `width` columns.
-/// gpui has no tab stops and draws a tab as a missing-glyph box.
+/// Text as drawn: tabs become spaces up to the next tab stop, every `width` columns,
+/// CRLF/CR line endings normalize to `\n`, and other control characters are stripped.
+/// gpui has no tab stops and draws tabs and control characters as missing-glyph boxes.
 pub fn expand_tabs(text: &str, width: usize) -> std::borrow::Cow<'_, str> {
-    if !text.contains('\t') {
+    if !text.chars().any(|c| c != '\n' && c.is_control()) {
         return text.into();
     }
     let mut expanded = String::with_capacity(text.len() + width);
     let mut column = 0;
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '\t' => {
                 let spaces = width - column % width;
                 expanded.extend(std::iter::repeat_n(' ', spaces));
                 column += spaces;
             }
-            '\n' | '\r' => {
-                expanded.push(c);
+            '\n' => {
+                expanded.push('\n');
                 column = 0;
             }
+            '\r' => {
+                if chars.peek() != Some(&'\n') {
+                    expanded.push('\n');
+                    column = 0;
+                }
+            }
+            c if c.is_control() => {}
             c => {
                 expanded.push(c);
                 column += 1;
@@ -398,6 +435,7 @@ mod tests {
             expand_tabs("arsfy/zp\t1\tfalse\nab\tc", 8),
             "arsfy/zp        1       false\nab      c"
         );
+        assert_eq!(expand_tabs("a\r\nb\rc\x00\x0b\x7fd", 4), "a\nb\ncd");
     }
 
     #[test]

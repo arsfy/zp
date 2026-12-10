@@ -36,7 +36,7 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     FontStyle, FontWeight, Hsla, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Point, Render, ScrollWheelEvent, StrikethroughStyle, Subscription,
-    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, font, point,
+    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, point,
     prelude::*, px, rgb_to_hsla, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
@@ -916,7 +916,7 @@ impl TerminalView {
         let font_size = theme.metrics.font_size - px(1.);
         canvas(
             move |bounds, window, cx| {
-                let base = font(font_family);
+                let base = crate::ui::mono_font(font_family);
                 let text_system = window.text_system();
                 let font_id = text_system.resolve_font(&base);
                 let cell_width = text_system

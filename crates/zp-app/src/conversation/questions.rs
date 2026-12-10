@@ -16,7 +16,7 @@ use super::{COMPOSER_CARD_RADIUS, ConversationEvent, ConversationView};
 use crate::approvals::PendingQuestions;
 use crate::store::AppStore;
 use crate::theme::ActiveTheme;
-use crate::ui::{disclosure_icon, ui_font};
+use crate::ui::{TAB_WIDTH, disclosure_icon, expand_tabs, ui_font};
 
 const ICON_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/x.svg");
 
@@ -248,13 +248,16 @@ impl ConversationView {
                                 .flex()
                                 .flex_col()
                                 .min_w_0()
-                                .child(option.label.clone())
+                                .child(expand_tabs(&option.label, TAB_WIDTH).into_owned())
                                 .when(!option.description.is_empty(), |this| {
                                     this.child(
                                         div()
                                             .text_size(px(12.))
                                             .text_color(colors.text_muted)
-                                            .child(option.description.clone()),
+                                            .child(
+                                                expand_tabs(&option.description, TAB_WIDTH)
+                                                    .into_owned(),
+                                            ),
                                     )
                                 }),
                         )
@@ -274,7 +277,7 @@ impl ConversationView {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(question.question.clone()),
+                        .child(expand_tabs(&question.question, TAB_WIDTH).into_owned()),
                 )
                 .children(options)
                 .child(
@@ -381,10 +384,15 @@ impl ConversationView {
                                 .child(
                                     div()
                                         .text_color(colors.text_muted)
-                                        .child(question.question.clone()),
+                                        .child(
+                                            expand_tabs(&question.question, TAB_WIDTH).into_owned(),
+                                        ),
                                 )
                                 .child(match answer {
-                                    Some(answer) => div().child(format!("→ {answer}")),
+                                    Some(answer) => div().child(format!(
+                                        "→ {}",
+                                        expand_tabs(&answer, TAB_WIDTH)
+                                    )),
                                     None => div()
                                         .italic()
                                         .text_color(colors.text_muted)
@@ -580,6 +588,6 @@ fn todo_row(item: &zp_tools::TodoItem, cx: &Context<ConversationView>) -> impl I
                 .when(item.status == TodoStatus::InProgress, |this| {
                     this.font_weight(FontWeight::SEMIBOLD)
                 })
-                .child(item.content.clone()),
+                .child(expand_tabs(&item.content, TAB_WIDTH).into_owned()),
         )
 }

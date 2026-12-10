@@ -17,7 +17,7 @@ use gpui::{
     Focusable, Font, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
     ShapedLine, SharedString, TextAlign, TextSelectionKind, UTF16Selection, UnderlineStyle, Window,
-    canvas, div, font, point, prelude::*, px, rgb_to_hsla, size,
+    canvas, div, point, prelude::*, px, rgb_to_hsla, size,
 };
 use gpui_elements::editable_text::actions as text_actions;
 use zp_core::diff::{FullDiff, FullUnifiedRow, LineKind};
@@ -525,7 +525,7 @@ impl Editor {
     fn shape_buffer_line_plain(&self, row: usize, window: &Window, cx: &App) -> ShapedLine {
         let raw = self.buffer.line(row);
         let expanded = expand_tabs(raw);
-        let base_font = font(cx.theme().metrics.mono_font.clone());
+        let base_font = crate::ui::mono_font(cx.theme().metrics.mono_font.clone());
         let color = rgb_to_hsla(cx.theme().colors.text);
         let runs = build_text_runs(expanded.len(), &base_font, color, &[]);
         window
@@ -635,7 +635,7 @@ impl Editor {
         // Fallback if dragged slightly outside the painted viewport.
         let raw = self.aux_row_raw_text(side, row_ix).unwrap_or_default();
         let expanded = expand_tabs(&raw);
-        let base_font = font(cx.theme().metrics.mono_font.clone());
+        let base_font = crate::ui::mono_font(cx.theme().metrics.mono_font.clone());
         let runs = build_text_runs(
             expanded.len(),
             &base_font,
@@ -1419,7 +1419,7 @@ impl Editor {
         let colors = &theme.colors;
         let dark = theme.is_dark;
         let mono_name = theme.metrics.mono_font.clone();
-        let base_font = font(mono_name.clone());
+        let base_font = crate::ui::mono_font(mono_name.clone());
         let digit = window
             .text_system()
             .advance(
