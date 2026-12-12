@@ -68,6 +68,8 @@ fn every_tool_has_a_valid_declaration() {
         [
             "read",
             "bash",
+            "exec_command",
+            "write_stdin",
             "edit",
             "write",
             "apply_patch",
@@ -618,4 +620,48 @@ async fn ls_lists_sorted_with_directory_markers() {
             .to_string()
             .starts_with("Not a directory")
     );
+}
+
+// ----- exec_command / write_stdin --------------------------------------------------------
+
+#[tokio::test]
+async fn coding_tools_share_pty_pool_between_exec_command_and_write_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = coding_tools(dir.path());
+    let exec = tools.iter().find(|t| t.name() == "exec_command").unwrap();
+    let write_stdin = tools.iter().find(|t| t.name() == "write_stdin").unwrap();
+
+    let started = run(
+        &**exec,
+        json!({
+            "command": "sh -c 'read line; echo \"echoed:$line\"'",
+            "yield_time_ms": 200
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!started.is_error);
+    let session_id = started.details.as_ref().unwrap()["sessionId"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(started.details.as_ref().unwrap()["running"], true);
+
+    let finished = run(
+        &**write_stdin,
+        json!({
+            "session_id": session_id,
+            "chars": "ping\n",
+            "yield_time_ms": 5000
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!finished.is_error);
+    assert!(
+        text(&finished).contains("echoed:ping"),
+        "{}",
+        text(&finished)
+    );
+    assert_eq!(finished.details.as_ref().unwrap()["exited"], true);
+    assert_eq!(finished.details.as_ref().unwrap()["exitCode"], 0);
 }

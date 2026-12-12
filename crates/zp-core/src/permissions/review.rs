@@ -184,7 +184,9 @@ pub async fn review_tool_call(
     args: &Value,
 ) -> anyhow::Result<Verdict> {
     let call = match (tool, args["command"].as_str()) {
-        ("bash", Some(command)) => format!("Shell command:\n{}", excerpt(command, ARGS_CHARS)),
+        ("bash" | "exec_command", Some(command)) => {
+            format!("Shell command:\n{}", excerpt(command, ARGS_CHARS))
+        }
         _ => format!(
             "Tool `{tool}` with arguments:\n{}",
             excerpt(&args.to_string(), ARGS_CHARS)

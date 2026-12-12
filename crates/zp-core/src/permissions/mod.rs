@@ -85,7 +85,7 @@ pub enum ToolKind {
     Read,
     /// Changes files (`write`, `edit`, `apply_patch`).
     Edit,
-    /// Runs commands (`bash`).
+    /// Runs commands (`bash`, `exec_command`, `write_stdin`).
     Execute,
     /// Talks to the user or tracks progress (`ask`, `todo`); never needs approval.
     Interaction,
@@ -98,7 +98,7 @@ impl ToolKind {
         match tool {
             "read" | "grep" | "find" | "ls" => Self::Read,
             "write" | "edit" | "apply_patch" => Self::Edit,
-            "bash" => Self::Execute,
+            "bash" | "exec_command" | "write_stdin" => Self::Execute,
             "ask" | "todo" => Self::Interaction,
             _ => Self::Other,
         }
@@ -178,7 +178,7 @@ pub struct PermissionRequest {
     pub summary: String,
     /// The validated arguments.
     pub args: Value,
-    /// The full command of a `bash` call.
+    /// The full command of a `bash` or `exec_command` call.
     pub command: Option<String>,
     /// Where a delegated call sends its task: the model and its endpoint.
     pub destination: Option<String>,
@@ -355,6 +355,12 @@ pub fn tool_paths(tool: &str, args: &Value, cwd: &Path) -> Vec<PathBuf> {
             })
             .unwrap_or_default(),
         "ls" | "grep" | "find" => path(Some(".")).into_iter().collect(),
+        "exec_command" => args["workdir"]
+            .as_str()
+            .filter(|dir| !dir.trim().is_empty())
+            .map(|dir| canonical(&zp_tools::resolve_path(cwd, dir)))
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -415,7 +421,8 @@ impl PermissionPolicy {
                 .collect();
             if !outside.is_empty() {
                 for path in &outside {
-                    let dir = if kind == ToolKind::Read && path.is_dir() {
+                    let dir = if (kind == ToolKind::Read || tool == "exec_command") && path.is_dir()
+                    {
                         path.clone()
                     } else {
                         path.parent()
@@ -436,53 +443,69 @@ impl PermissionPolicy {
                 }
             }
             ToolKind::Execute => {
-                let command = args["command"].as_str().unwrap_or_default();
-                if self.mode != PermissionMode::FullAuto {
-                    let edits = matches!(
-                        self.mode,
-                        PermissionMode::AutoEdit | PermissionMode::AutoReview
-                    );
-                    let mut allowed: Vec<String> = self
-                        .allow_commands
-                        .iter()
-                        .chain(&grants.commands)
-                        .cloned()
-                        .collect();
-                    // Routine Git commands and echo writes in the project are recognized by
-                    // `shell::assess`, not by prefix: a prefix would let any Git option or
-                    // redirection through.
-                    if edits {
-                        allowed.extend(["python", "python3"].map(str::to_owned));
+                if tool == "write_stdin" {
+                    let kill = args["kill"].as_bool().unwrap_or(false);
+                    let chars = args["chars"].as_str().unwrap_or_default();
+                    if self.mode != PermissionMode::FullAuto
+                        && !kill
+                        && !chars.is_empty()
+                        && !grants.tools.contains(tool)
+                    {
+                        offer.push(SessionGrant::Tool(tool.to_owned()));
+                        match self.mode {
+                            PermissionMode::AutoReview => review = true,
+                            _ => reasons.push(AskReason::Mode(self.mode)),
+                        }
                     }
-                    match shell::assess(
-                        command,
-                        &allowed,
-                        &self.root,
-                        &self.temp_directories,
-                        session_scratch,
-                        edits,
-                    ) {
-                        shell::CommandAssessment::Allowed => {}
-                        shell::CommandAssessment::Dangerous(why) => {
-                            reasons.push(AskReason::Dangerous(why));
-                            // Never approved wholesale.
-                            return Evaluation::Ask {
-                                reasons,
-                                grants: Vec::new(),
-                            };
+                } else {
+                    let command = args["command"].as_str().unwrap_or_default();
+                    if self.mode != PermissionMode::FullAuto {
+                        let edits = matches!(
+                            self.mode,
+                            PermissionMode::AutoEdit | PermissionMode::AutoReview
+                        );
+                        let mut allowed: Vec<String> = self
+                            .allow_commands
+                            .iter()
+                            .chain(&grants.commands)
+                            .cloned()
+                            .collect();
+                        // Routine Git commands and echo writes in the project are recognized by
+                        // `shell::assess`, not by prefix: a prefix would let any Git option or
+                        // redirection through.
+                        if edits {
+                            allowed.extend(["python", "python3"].map(str::to_owned));
                         }
-                        shell::CommandAssessment::Unverified => {
-                            reasons.push(AskReason::UnverifiedShell);
-                            return Evaluation::Ask {
-                                reasons,
-                                grants: Vec::new(),
-                            };
-                        }
-                        shell::CommandAssessment::NeedsApproval(prefixes) => {
-                            offer.extend(prefixes.into_iter().map(SessionGrant::Command));
-                            match self.mode {
-                                PermissionMode::AutoReview => review = true,
-                                _ => reasons.push(AskReason::Mode(self.mode)),
+                        match shell::assess(
+                            command,
+                            &allowed,
+                            &self.root,
+                            &self.temp_directories,
+                            session_scratch,
+                            edits,
+                        ) {
+                            shell::CommandAssessment::Allowed => {}
+                            shell::CommandAssessment::Dangerous(why) => {
+                                reasons.push(AskReason::Dangerous(why));
+                                // Never approved wholesale.
+                                return Evaluation::Ask {
+                                    reasons,
+                                    grants: Vec::new(),
+                                };
+                            }
+                            shell::CommandAssessment::Unverified => {
+                                reasons.push(AskReason::UnverifiedShell);
+                                return Evaluation::Ask {
+                                    reasons,
+                                    grants: Vec::new(),
+                                };
+                            }
+                            shell::CommandAssessment::NeedsApproval(prefixes) => {
+                                offer.extend(prefixes.into_iter().map(SessionGrant::Command));
+                                match self.mode {
+                                    PermissionMode::AutoReview => review = true,
+                                    _ => reasons.push(AskReason::Mode(self.mode)),
+                                }
                             }
                         }
                     }
@@ -607,7 +630,8 @@ impl PermissionGate {
         args: &Value,
         grants: &Grants,
     ) -> Evaluation {
-        let scratch = (tool == "bash" && policy.mode != PermissionMode::FullAuto)
+        let scratch = (matches!(tool, "bash" | "exec_command")
+            && policy.mode != PermissionMode::FullAuto)
             .then(|| self.scratch_for_policy(policy))
             .flatten();
         policy.evaluate_with_scratch(tool, args, grants, scratch.as_deref())
@@ -687,7 +711,7 @@ impl PermissionGate {
             args: args.clone(),
             command: args["command"]
                 .as_str()
-                .filter(|_| call.name == "bash")
+                .filter(|_| matches!(call.name.as_str(), "bash" | "exec_command"))
                 .map(str::to_owned),
             destination: None,
             description,
