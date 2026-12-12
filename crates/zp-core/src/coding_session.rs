@@ -22,7 +22,9 @@ use crate::compaction::{self, CompactionSettings};
 use crate::permissions::{PermissionGate, PermissionPolicy};
 use crate::plan::{self, SubmitPlan};
 use crate::resources::Resources;
-use crate::subagents::{self, RunLog, SubagentRuns, SubagentSettings, SubagentTool};
+use crate::subagents::{
+    self, RunLog, SubagentRuns, SubagentSettings, SubagentThreadManager, SubagentTool,
+};
 use crate::system_prompt::{SystemPromptOptions, build_system_prompt, load_context_files};
 
 const COMPACTION_PREFIX: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
@@ -41,6 +43,7 @@ pub struct CodingHooks {
     /// Resolves the model of a call (for auto-review).
     pub models: Models,
     pub(crate) subagent: Option<Arc<SubagentTool>>,
+    pub(crate) subagent_threads: Option<Arc<SubagentThreadManager>>,
     planning: bool,
     compaction: CompactionState,
 }
@@ -97,6 +100,19 @@ impl AgentHooks for CodingHooks {
                 && let Some(subagent) = &self.subagent
             {
                 return subagent.prepare(call, cancel).await;
+            }
+            if let Some(threads) = &self.subagent_threads {
+                if call.tool_call.name == subagents::SPAWN_AGENT_TOOL {
+                    return threads.prepare_spawn(call, cancel).await;
+                }
+                if matches!(
+                    call.tool_call.name.as_str(),
+                    subagents::SEND_AGENT_INPUT_TOOL
+                        | subagents::WAIT_AGENT_TOOL
+                        | subagents::CLOSE_AGENT_TOOL
+                ) {
+                    return ToolCallDecision::Allow;
+                }
             }
             let Some(gate) = &self.permissions else {
                 return ToolCallDecision::Allow;
@@ -272,14 +288,24 @@ impl UsageTotals {
     pub fn add_message(&mut self, message: &AgentMessage) {
         if let Some(assistant) = message.as_assistant() {
             self.add(&assistant.usage);
-        } else if let Some(result) = message.as_tool_result()
-            && result.tool_name == subagents::TOOL_NAME
-            && let Some(report) = result
+        } else if let Some(result) = message.as_tool_result() {
+            if result.tool_name == subagents::TOOL_NAME
+                && let Some(report) = result
+                    .details
+                    .as_ref()
+                    .and_then(subagents::Report::from_details)
+            {
+                self.add_subagent(&report.usage);
+            } else if matches!(
+                result.tool_name.as_str(),
+                subagents::WAIT_AGENT_TOOL | subagents::CLOSE_AGENT_TOOL
+            ) && let Some(delta) = result
                 .details
                 .as_ref()
-                .and_then(subagents::Report::from_details)
-        {
-            self.add_subagent(&report.usage);
+                .and_then(subagents::thread_delta_usage_from_details)
+            {
+                self.add_subagent(&delta);
+            }
         }
     }
 
@@ -336,6 +362,7 @@ pub struct CodingSession {
 struct ToolInputs {
     tools: Vec<Arc<dyn AgentTool>>,
     subagent: Option<Arc<SubagentTool>>,
+    subagent_threads: Option<Arc<SubagentThreadManager>>,
     planning: bool,
 }
 
@@ -438,15 +465,29 @@ fn with_session_tools(
     mut tools: Vec<Arc<dyn AgentTool>>,
     asker: Option<&Arc<dyn zp_tools::Asker>>,
     subagent: Option<&Arc<SubagentTool>>,
+    subagent_threads: Option<&Arc<SubagentThreadManager>>,
 ) -> Vec<Arc<dyn AgentTool>> {
     if let Some(asker) = asker
         && !tools.iter().any(|tool| tool.name() == "ask")
     {
         tools.push(Arc::new(zp_tools::AskTool::new(asker.clone())));
     }
-    tools.retain(|tool| !matches!(tool.name(), subagents::TOOL_NAME | plan::SUBMIT_PLAN));
+    tools.retain(|tool| {
+        !matches!(
+            tool.name(),
+            subagents::TOOL_NAME
+                | subagents::SPAWN_AGENT_TOOL
+                | subagents::SEND_AGENT_INPUT_TOOL
+                | subagents::WAIT_AGENT_TOOL
+                | subagents::CLOSE_AGENT_TOOL
+                | plan::SUBMIT_PLAN
+        )
+    });
     if let Some(subagent) = subagent {
         tools.push(subagent.clone());
+    }
+    if let Some(threads) = subagent_threads {
+        tools.extend(subagents::thread_tools(threads.clone()));
     }
     tools
 }
@@ -457,6 +498,7 @@ impl CodingHooks {
         permissions: Option<&Arc<PermissionGate>>,
         models: &Models,
         subagent: Option<&Arc<SubagentTool>>,
+        subagent_threads: Option<&Arc<SubagentThreadManager>>,
         planning: bool,
         compaction: &CompactionState,
     ) -> Arc<Self> {
@@ -465,6 +507,7 @@ impl CodingHooks {
             permissions: permissions.cloned(),
             models: models.clone(),
             subagent: subagent.cloned(),
+            subagent_threads: subagent_threads.cloned(),
             planning,
             compaction: compaction.clone(),
         })
@@ -541,18 +584,37 @@ impl CodingSession {
         }
 
         let subagent_runs = SubagentRuns::default();
-        let subagent = subagents.is_usable().then(|| {
-            Arc::new(SubagentTool::new(
+        let (subagent, subagent_threads) = if subagents.is_usable() {
+            let edit_lock: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            let subagent = Arc::new(SubagentTool::new(
+                cwd.clone(),
+                models.clone(),
+                subagents.clone(),
+                permissions.clone(),
+                blobs.clone(),
+                edit_lock.clone(),
+                subagent_runs.clone(),
+            ));
+            let threads = Arc::new(SubagentThreadManager::new(
                 cwd.clone(),
                 models.clone(),
                 subagents,
                 permissions.clone(),
                 blobs.clone(),
+                edit_lock,
                 subagent_runs.clone(),
-            ))
-        });
+            ));
+            (Some(subagent), Some(threads))
+        } else {
+            (None, None)
+        };
         let tools = tools.unwrap_or_else(|| zp_tools::coding_tools(&cwd));
-        let enabled_tools = with_session_tools(tools.clone(), asker.as_ref(), subagent.as_ref());
+        let enabled_tools = with_session_tools(
+            tools.clone(),
+            asker.as_ref(),
+            subagent.as_ref(),
+            subagent_threads.as_ref(),
+        );
         let context_files = context_files(&cwd, global_context_dir.as_deref(), trusted);
         let skills = resources.skills_prompt();
         let system_prompt = build_system_prompt(&SystemPromptOptions {
@@ -584,6 +646,7 @@ impl CodingSession {
             permissions.as_ref(),
             &models,
             subagent.as_ref(),
+            subagent_threads.as_ref(),
             false,
             &compaction,
         );
@@ -628,6 +691,7 @@ impl CodingSession {
             tool_inputs: Mutex::new(ToolInputs {
                 tools,
                 subagent,
+                subagent_threads,
                 planning: false,
             }),
             subagent_runs,
@@ -795,36 +859,57 @@ impl CodingSession {
             .tool_inputs
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let current = &mut inputs.subagent;
         if (enabled
-            && current
+            && inputs
+                .subagent
                 .as_ref()
                 .is_some_and(|tool| tool.settings() == &settings))
-            || (!enabled && current.is_none())
+            || (!enabled && inputs.subagent.is_none() && inputs.subagent_threads.is_none())
         {
             return;
         }
-        *current = enabled.then(|| {
-            Arc::new(SubagentTool::new(
+        if let Some(old_threads) = inputs.subagent_threads.take() {
+            old_threads.close_all();
+        }
+        if enabled {
+            let edit_lock: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            inputs.subagent = Some(Arc::new(SubagentTool::new(
+                self.cwd.clone(),
+                self.models.clone(),
+                settings.clone(),
+                self.permissions.clone(),
+                self.blobs.clone(),
+                edit_lock.clone(),
+                self.subagent_runs.clone(),
+            )));
+            inputs.subagent_threads = Some(Arc::new(SubagentThreadManager::new(
                 self.cwd.clone(),
                 self.models.clone(),
                 settings,
                 self.permissions.clone(),
                 self.blobs.clone(),
+                edit_lock,
                 self.subagent_runs.clone(),
-            ))
-        });
+            )));
+        } else {
+            inputs.subagent = None;
+            inputs.subagent_threads = None;
+        }
         self.apply_tools(&inputs);
     }
 
     fn apply_tools(&self, inputs: &ToolInputs) {
         let subagent = inputs.subagent.as_ref().filter(|_| !inputs.planning);
+        let subagent_threads = inputs
+            .subagent_threads
+            .as_ref()
+            .filter(|_| !inputs.planning);
         let base = if inputs.planning {
             zp_tools::read_only_tools(&self.cwd)
         } else {
             inputs.tools.clone()
         };
-        let mut tools = with_session_tools(base, self.asker.as_ref(), subagent);
+        let mut tools = with_session_tools(base, self.asker.as_ref(), subagent, subagent_threads);
         if inputs.planning {
             tools.push(Arc::new(SubmitPlan));
         }
@@ -835,11 +920,21 @@ impl CodingSession {
                 self.permissions.as_ref(),
                 &self.models,
                 subagent,
+                subagent_threads,
                 inputs.planning,
                 &self.compaction,
             ),
         );
         self.rebuild_system_prompt();
+    }
+
+    /// The persistent subagent thread manager, if subagents are enabled.
+    pub fn subagent_threads(&self) -> Option<Arc<SubagentThreadManager>> {
+        self.tool_inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .subagent_threads
+            .clone()
     }
 
     /// What subagent call `call_id` did: live from this process, else its stored
@@ -1126,5 +1221,19 @@ impl CodingSession {
             .filter_map(|entry| entry.message().and_then(AgentMessage::as_assistant))
             // Failed requests report no input; look past them.
             .find_map(|assistant| assistant.usage.cache_read_rate())
+    }
+}
+
+impl Drop for CodingSession {
+    fn drop(&mut self) {
+        if let Some(threads) = self
+            .tool_inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .subagent_threads
+            .as_ref()
+        {
+            threads.close_all();
+        }
     }
 }
