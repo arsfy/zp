@@ -5,6 +5,7 @@
 //! for every token.
 
 pub mod composer;
+pub mod context_details;
 mod disclosure;
 mod files;
 mod permissions;
@@ -1426,6 +1427,23 @@ impl ConversationView {
             ttft: self.ttft,
             tokens_per_second,
         }
+    }
+
+    /// Detailed breakdown of context composition, cache performance, and cost for the
+    /// status bar context popover.
+    pub fn context_cache_details(&self) -> Option<context_details::ContextCacheDetails> {
+        let coding = self.coding.as_ref()?;
+        let status = self.status();
+        let model = status.model.as_ref()?;
+        let streaming = self.transcript.streaming_message();
+        let streaming_usage = self.transcript.streaming_usage();
+        Some(context_details::compute_context_details(
+            coding,
+            model,
+            &status.usage,
+            streaming,
+            streaming_usage,
+        ))
     }
 
     fn start_status_updates(&mut self, cx: &mut Context<Self>) {

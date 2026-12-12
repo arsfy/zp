@@ -187,6 +187,13 @@ impl Transcript {
             .map(|(_, accumulator)| &accumulator.message().usage)
     }
 
+    /// The unfinished assistant message being streamed, if any.
+    pub fn streaming_message(&self) -> Option<&zp_ai::AssistantMessage> {
+        self.streaming
+            .as_ref()
+            .map(|(_, accumulator)| accumulator.message())
+    }
+
     /// The tool call `id`.
     /// The row of the assistant message that made tool call `id`.
     pub fn row_of_tool(&self, id: &str) -> Option<usize> {

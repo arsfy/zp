@@ -1316,3 +1316,65 @@ fn hiding_a_running_session_asks_before_stopping_and_closing_its_tab(cx: &mut Te
         "the tab closed (a new one replaced the last tab)"
     );
 }
+
+#[gpui::test]
+fn clicking_status_context_opens_upward_context_and_cache_popover(cx: &mut TestAppContext) {
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::text("Context popover reply"));
+    let _data = setup_models(cx, &[&faux], false);
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "Hello context", cx);
+    idle(&conversation, 2, cx);
+
+    let details = conversation
+        .read_with(cx, |view, _| view.context_cache_details())
+        .expect("context details available once a model is active");
+    assert!(details.context_window > 0);
+    assert!(details.used_tokens > 0);
+    assert_eq!(
+        details.system_tokens
+            + details.chat_history_tokens
+            + details.files_and_code_tokens
+            + details.latest_response_tokens
+            + details.available_tokens,
+        details.context_window
+    );
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    assert!(visual.debug_bounds("context-details-popover").is_none());
+
+    let trigger = visual
+        .debug_bounds("status-context")
+        .expect("status-context item in bottom status bar");
+    visual.simulate_click(trigger.center(), Modifiers::none());
+    visual.executor().advance_clock(Duration::from_millis(200));
+    visual.run_until_parked();
+
+    let popover = visual
+        .debug_bounds("context-details-popover")
+        .expect("context-details-popover opens on click");
+    assert!(
+        popover.bottom() <= trigger.top(),
+        "popover should open upward above the status bar ({popover:?} vs {trigger:?})"
+    );
+
+    // Clicking outside (in the conversation area, away from the title bar) animates it closed.
+    visual.simulate_click(point(px(400.), px(200.)), Modifiers::none());
+    visual.executor().advance_clock(Duration::from_millis(200));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("context-details-popover").is_none());
+
+    // Clicking the trigger again reopens it cleanly.
+    visual.simulate_click(trigger.center(), Modifiers::none());
+    visual.executor().advance_clock(Duration::from_millis(200));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("context-details-popover").is_some());
+
+    // Clicking the trigger while open toggles it closed with animation.
+    visual.simulate_click(trigger.center(), Modifiers::none());
+    visual.executor().advance_clock(Duration::from_millis(200));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("context-details-popover").is_none());
+}

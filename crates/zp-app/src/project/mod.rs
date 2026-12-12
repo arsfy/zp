@@ -1,19 +1,22 @@
 //! The window of one project: sessions sidebar, conversation tabs, changes panel and
 //! status bar.
 
+mod context_popover;
 mod panes;
 mod session_delete_dialog;
 mod sidebar;
 mod tabs;
 mod terminal_panel;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, Focusable,
+    AnyElement, App, Bounds, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, Focusable,
     FontWeight, IntoElement, Pixels, Point, Render, Rgba, SharedString, Subscription, Window,
-    anchored, deferred, div, prelude::*, px, svg,
+    anchored, canvas, deferred, div, prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use zp_core::app_state::PanelLayout;
@@ -198,6 +201,8 @@ pub struct ProjectWindow {
     /// Follows the project's MCP servers.
     mcp_task: gpui::Task<()>,
     palette: Option<OpenPalette>,
+    context_popover: context_popover::PopoverTransition,
+    context_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The terminal panel's terminals.
     terminals: terminal_panel::Terminals,
     focus_handle: FocusHandle,
@@ -446,6 +451,8 @@ impl ProjectWindow {
             trust_prompt_open: false,
             trusted_mcp,
             palette: None,
+            context_popover: context_popover::PopoverTransition::default(),
+            context_trigger_bounds: Rc::new(Cell::new(None)),
             terminals: Default::default(),
             focus_handle,
             subscriptions,
@@ -939,7 +946,11 @@ impl ProjectWindow {
             )
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let status = self.active_conversation().map(|c| c.read(cx).status());
         let running_tabs = self
@@ -1030,16 +1041,69 @@ impl ProjectWindow {
                     1_000..1_000_000 => format!("{:.0}k", tokens as f64 / 1_000.0),
                     _ => format_tokens(tokens),
                 };
-                right.push(item(
-                    ICON_STATUS_CONTEXT,
-                    format!(
-                        "{}/{} ({:.1}%)",
-                        context_tokens(usage.last_context_tokens),
-                        context_tokens(model.context_window),
-                        usage.last_context_tokens as f64 * 100.0 / model.context_window as f64
-                    ),
-                    colors.text_muted,
-                ));
+                let (openness, moving) = self.context_popover.progress(cx);
+                let visible = openness > 0.0 || moving;
+                let closing = !self.context_popover.is_open() && moving;
+                let details = visible
+                    .then(|| {
+                        self.active_conversation()
+                            .and_then(|c| c.read(cx).context_cache_details())
+                    })
+                    .flatten();
+                let active_button = self.context_popover.is_open() && details.is_some();
+                let color = if active_button {
+                    colors.text
+                } else {
+                    colors.text_muted
+                };
+                let trigger_bounds = self.context_trigger_bounds.clone();
+                right.push(
+                    div()
+                        .id("status-context")
+                        .debug_selector(|| "status-context".into())
+                        .relative()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .rounded(px(4.))
+                        .px_1()
+                        .py_0p5()
+                        .cursor_pointer()
+                        .when(active_button, |this| this.bg(colors.surface_hover))
+                        .hover(move |s| s.bg(colors.surface_hover))
+                        .tooltip(crate::ui::tooltip("Context & Cache Details"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_context_popover(cx)))
+                        .child(
+                            div().absolute().inset_0().child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        trigger_bounds.set(Some(bounds));
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .size_full(),
+                            ),
+                        )
+                        .child(status_bar_item(
+                            ICON_STATUS_CONTEXT,
+                            format!(
+                                "{}/{} ({:.1}%)",
+                                context_tokens(usage.last_context_tokens),
+                                context_tokens(model.context_window),
+                                usage.last_context_tokens as f64 * 100.0
+                                    / model.context_window as f64
+                            ),
+                            color,
+                        ))
+                        .when_some(details, |this, details| {
+                            this.child(div().absolute().top_0().right_0().child(
+                                self.render_context_popover(
+                                    &details, openness, closing, window, cx,
+                                ),
+                            ))
+                        })
+                        .into_any_element(),
+                );
             }
         }
         div()
@@ -1275,7 +1339,7 @@ impl Focusable for ProjectWindow {
 }
 
 impl Render for ProjectWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sides = AppSettings::panels(cx);
         // Panels in order from the window edge inward: the sessions sidebar is outermost
         // when both share an edge.
@@ -1396,7 +1460,7 @@ impl Render for ProjectWindow {
                             .map(|edge| self.resize_handle(*edge, &sides)),
                     ),
             )
-            .child(self.render_status_bar(cx))
+            .child(self.render_status_bar(window, cx))
             .children(self.render_overlays(cx))
             .when_some(
                 self.palette.as_ref().map(|p| p.view.clone()),
