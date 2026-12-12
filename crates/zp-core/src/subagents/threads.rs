@@ -647,7 +647,14 @@ impl SubagentThreadManager {
             }
             drop(_permit);
 
-            finish_turn_state(&thread, &state_notify, generation, status, last_output, error);
+            finish_turn_state(
+                &thread,
+                &state_notify,
+                generation,
+                status,
+                last_output,
+                error,
+            );
         })
     }
 
@@ -950,8 +957,8 @@ fn classify_turn_outcome(
             ),
         ),
         Some(message) if message.stop_reason == StopReason::Length => {
-            let text = zp_tools::truncate_head(&message.text(), usize::MAX, MAX_RESULT_BYTES)
-                .content;
+            let text =
+                zp_tools::truncate_head(&message.text(), usize::MAX, MAX_RESULT_BYTES).content;
             if text.trim().is_empty() {
                 (
                     ThreadStatus::Failed,
@@ -967,8 +974,8 @@ fn classify_turn_outcome(
             }
         }
         Some(message) => {
-            let text = zp_tools::truncate_head(&message.text(), usize::MAX, MAX_RESULT_BYTES)
-                .content;
+            let text =
+                zp_tools::truncate_head(&message.text(), usize::MAX, MAX_RESULT_BYTES).content;
             let output = (!text.trim().is_empty()).then_some(text);
             (ThreadStatus::Idle, output, None)
         }
@@ -1168,12 +1175,8 @@ impl AgentTool for SendAgentInputTool {
         _ctx: ToolContext,
     ) -> BoxFuture<'a, anyhow::Result<AgentToolResult>> {
         Box::pin(async move {
-            let agent_id = args["agent_id"]
-                .as_str()
-                .context("Provide agent_id")?;
-            let message = args["message"]
-                .as_str()
-                .context("Provide message")?;
+            let agent_id = args["agent_id"].as_str().context("Provide agent_id")?;
+            let message = args["message"].as_str().context("Provide message")?;
             let interrupt = args["interrupt"].as_bool().unwrap_or(false);
             self.manager.send_input(agent_id, message, interrupt).await
         })
@@ -1277,7 +1280,9 @@ impl AgentTool for CloseAgentTool {
     }
 
     fn prompt_snippet(&self) -> Option<&str> {
-        Some("Close a persistent subagent thread, cancelling active work and persisting its transcript")
+        Some(
+            "Close a persistent subagent thread, cancelling active work and persisting its transcript",
+        )
     }
 
     fn parameters(&self) -> Value {
@@ -1297,9 +1302,7 @@ impl AgentTool for CloseAgentTool {
         _ctx: ToolContext,
     ) -> BoxFuture<'a, anyhow::Result<AgentToolResult>> {
         Box::pin(async move {
-            let agent_id = args["agent_id"]
-                .as_str()
-                .context("Provide agent_id")?;
+            let agent_id = args["agent_id"].as_str().context("Provide agent_id")?;
             self.manager.close(agent_id).await
         })
     }

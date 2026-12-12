@@ -795,8 +795,7 @@ impl AgentTool for ApplyPatchTool {
                         Ok(()) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         Err(error) => {
-                            return Err(error)
-                                .with_context(|| format!("Could not delete {shown}"));
+                            return Err(error).with_context(|| format!("Could not delete {shown}"));
                         }
                     }
                 }
@@ -906,7 +905,8 @@ mod tests {
         assert!(parse_patch("not a patch").is_err());
         assert!(parse_patch("*** Begin Patch\n*** Add File: a.rs\n+x").is_err());
         assert!(
-            parse_patch("*** Begin Patch\n*** Add File: a.rs\nmissing plus\n*** End Patch").is_err()
+            parse_patch("*** Begin Patch\n*** Add File: a.rs\nmissing plus\n*** End Patch")
+                .is_err()
         );
         assert!(parse_patch("*** Begin Patch\n*** Update File: a.rs\n*** End Patch").is_err());
     }
@@ -978,7 +978,10 @@ mod tests {
         assert!(changes[2].after.is_none());
         // Move recorded as deletion of old path + creation of new path.
         assert!(changes[3].path.ends_with("old_name.rs"));
-        assert_eq!(changes[3].before.as_deref(), Some("pub const V: i32 = 1;\n"));
+        assert_eq!(
+            changes[3].before.as_deref(),
+            Some("pub const V: i32 = 1;\n")
+        );
         assert!(changes[3].after.is_none());
         assert!(changes[4].path.ends_with("moved/new_name.rs"));
         assert!(changes[4].before.is_none());
@@ -988,8 +991,11 @@ mod tests {
     #[tokio::test]
     async fn end_of_file_anchor_targets_final_occurrence() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("dup.rs"), "fn a() {\n    1\n}\nfn b() {\n    1\n}\n")
-            .unwrap();
+        std::fs::write(
+            dir.path().join("dup.rs"),
+            "fn a() {\n    1\n}\nfn b() {\n    1\n}\n",
+        )
+        .unwrap();
         let patch = "\
 *** Begin Patch
 *** Update File: dup.rs

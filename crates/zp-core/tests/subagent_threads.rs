@@ -235,7 +235,14 @@ async fn parallel_fan_out_and_wait_all_collects_both_results_without_double_coun
     assert!(outputs.contains(&"Beta result"));
 
     // Second wait should have no incremental deltaUsage.
-    assert!(waits[1].details.as_ref().unwrap().get("deltaUsage").is_none());
+    assert!(
+        waits[1]
+            .details
+            .as_ref()
+            .unwrap()
+            .get("deltaUsage")
+            .is_none()
+    );
 
     // Parent made 5 requests (10 input each = 50); two children made 1 request each (10 each = 20).
     // Total input must be exactly 70 (no double-counting across second wait or close).
@@ -260,12 +267,18 @@ async fn persistent_multi_turn_context_via_send_agent_input() {
         SPAWN_AGENT_TOOL,
         json!({"task": "Remember the secret word: ORBIT"}),
     ));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-1"]}),
+    ));
     parent.push(tool_call(
         SEND_AGENT_INPUT_TOOL,
         json!({"agent_id": "agent-1", "message": "What was the secret word?"}),
     ));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-1"]}),
+    ));
     parent.push(tool_call(CLOSE_AGENT_TOOL, json!({"agent_id": "agent-1"})));
     parent.push(FauxResponse::text("Multi-turn complete"));
 
@@ -340,7 +353,10 @@ async fn mid_run_steering_and_interrupt_via_send_agent_input() {
             SEND_AGENT_INPUT_TOOL,
             json!({"agent_id": "agent-1", "message": "also check beta", "interrupt": false}),
         ));
-        parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+        parent.push(tool_call(
+            WAIT_AGENT_TOOL,
+            json!({"agent_ids": ["agent-1"]}),
+        ));
         parent.push(tool_call(CLOSE_AGENT_TOOL, json!({"agent_id": "agent-1"})));
         parent.push(FauxResponse::text("Steered cleanly"));
 
@@ -394,7 +410,10 @@ async fn mid_run_steering_and_interrupt_via_send_agent_input() {
             SEND_AGENT_INPUT_TOOL,
             json!({"agent_id": "agent-1", "message": "drop that and do urgent fix", "interrupt": true}),
         ));
-        parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+        parent.push(tool_call(
+            WAIT_AGENT_TOOL,
+            json!({"agent_ids": ["agent-1"]}),
+        ));
         parent.push(tool_call(CLOSE_AGENT_TOOL, json!({"agent_id": "agent-1"})));
         parent.push(FauxResponse::text("Interrupted cleanly"));
 
@@ -481,7 +500,12 @@ async fn approval_ask_gates_spawn_agent_just_like_subagent() {
     ));
     parent.push(FauxResponse::text("User declined spawn"));
 
-    let session = coding(dir.path(), &[&parent, &child], config, Some(approver.clone()));
+    let session = coding(
+        dir.path(),
+        &[&parent, &child],
+        config,
+        Some(approver.clone()),
+    );
     let messages = session.prompt("delegate").await.unwrap();
 
     let spawn_results = tool_results(&messages, SPAWN_AGENT_TOOL);
@@ -531,28 +555,38 @@ async fn write_enabled_thread_records_changes_incrementally_into_change_log() {
     child.push(FauxResponse::text("Wrote b.txt"));
 
     parent.push(tool_call(SPAWN_AGENT_TOOL, json!({"task": "edit a.txt"})));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-1"]}),
+    ));
     parent.push(tool_call(
         SEND_AGENT_INPUT_TOOL,
         json!({"agent_id": "agent-1", "message": "now create b.txt"}),
     ));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-1"]}),
+    ));
     parent.push(tool_call(CLOSE_AGENT_TOOL, json!({"agent_id": "agent-1"})));
     parent.push(FauxResponse::text("Both edits applied"));
 
     let session = coding(&root, &[&parent, &child], config, None);
     let messages = session.prompt("edit files").await.unwrap();
 
-    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "ONE\n");
-    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "two\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "ONE\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.txt")).unwrap(),
+        "two\n"
+    );
 
     let waits = tool_results(&messages, WAIT_AGENT_TOOL);
-    let wait1_changes = zp_core::checkpoint::RecordedChange::all_from_details(
-        waits[0].details.as_ref().unwrap(),
-    );
-    let wait2_changes = zp_core::checkpoint::RecordedChange::all_from_details(
-        waits[1].details.as_ref().unwrap(),
-    );
+    let wait1_changes =
+        zp_core::checkpoint::RecordedChange::all_from_details(waits[0].details.as_ref().unwrap());
+    let wait2_changes =
+        zp_core::checkpoint::RecordedChange::all_from_details(waits[1].details.as_ref().unwrap());
     let close_changes = zp_core::checkpoint::RecordedChange::all_from_details(
         tool_results(&messages, CLOSE_AGENT_TOOL)[0]
             .details
@@ -620,7 +654,11 @@ async fn wait_any_and_wait_timeout_behave_as_expected() {
     assert_eq!(waits[0].details.as_ref().unwrap()["timedOut"], false);
     let any_summaries = wait_summaries(waits[0]);
     assert!(any_summaries.iter().any(|s| s.status == ThreadStatus::Idle));
-    assert!(any_summaries.iter().any(|s| s.status == ThreadStatus::Running));
+    assert!(
+        any_summaries
+            .iter()
+            .any(|s| s.status == ThreadStatus::Running)
+    );
 
     assert_eq!(waits[1].details.as_ref().unwrap()["timedOut"], true);
     let timed_out_summary = &wait_summaries(waits[1])[0];
@@ -716,18 +754,30 @@ async fn concurrency_slot_is_released_while_idle_and_max_per_run_applies() {
 
     // Spawn agent-1, wait for it to become Idle (slot must be released even though thread is open).
     parent.push(tool_call(SPAWN_AGENT_TOOL, json!({"task": "first"})));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-1"]}),
+    ));
     // Spawn agent-2 while agent-1 is still open and Idle -> must acquire the released slot.
     parent.push(tool_call(SPAWN_AGENT_TOOL, json!({"task": "second"})));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-2"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-2"]}),
+    ));
     // Third spawn in the same run exceeds max_per_run=2.
-    parent.push(tool_call(SPAWN_AGENT_TOOL, json!({"task": "third over budget"})));
+    parent.push(tool_call(
+        SPAWN_AGENT_TOOL,
+        json!({"task": "third over budget"}),
+    ));
     // Meanwhile, sending turn 2 to existing agent-1 still works and re-acquires the slot.
     parent.push(tool_call(
         SEND_AGENT_INPUT_TOOL,
         json!({"agent_id": "agent-1", "message": "follow-up"}),
     ));
-    parent.push(tool_call(WAIT_AGENT_TOOL, json!({"agent_ids": ["agent-1"]})));
+    parent.push(tool_call(
+        WAIT_AGENT_TOOL,
+        json!({"agent_ids": ["agent-1"]}),
+    ));
     parent.push(FauxResponse::text("All done"));
 
     let session = coding(dir.path(), &[&parent, &child], config, None);

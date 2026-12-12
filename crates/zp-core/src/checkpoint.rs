@@ -345,7 +345,10 @@ impl RecordedChange {
 /// inline changes.
 pub fn store_tool_change(store: &BlobStore, details: &Value) -> Option<anyhow::Result<Value>> {
     if let Some(entries) = details.get("changes").and_then(Value::as_array) {
-        if !entries.iter().any(|entry| parse_inline_change(entry).is_some()) {
+        if !entries
+            .iter()
+            .any(|entry| parse_inline_change(entry).is_some())
+        {
             return None;
         }
         return Some((|| {

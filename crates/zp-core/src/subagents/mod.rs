@@ -453,14 +453,9 @@ impl SubagentTool {
         }
 
         if self.settings.approval() == Approval::Ask {
-            let decision = ask_delegation_approval(
-                self.permissions.as_ref(),
-                TOOL_NAME,
-                &task,
-                call,
-                cancel,
-            )
-            .await;
+            let decision =
+                ask_delegation_approval(self.permissions.as_ref(), TOOL_NAME, &task, call, cancel)
+                    .await;
             if decision != ToolCallDecision::Allow {
                 return decision;
             }

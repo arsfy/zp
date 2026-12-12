@@ -175,7 +175,15 @@ fn plan_mode_reviews_markdown_before_implementation(cx: &mut TestAppContext) {
         })
         .collect();
     assert_eq!(prompts[0], "Investigate the parser");
-    assert!(prompts[1].ends_with(PLAN));
+    assert!(
+        prompts[1].contains(zp_core::context_updates::PLAN_MODE_DISABLED_NOTICE),
+        "exiting plan mode after turn 1 emits an incremental context update: {prompts:?}"
+    );
+    assert!(prompts[2].ends_with(PLAN));
+    assert_eq!(
+        implementation.system_prompt, requests[0].system_prompt,
+        "system_prompt prefix stays frozen after turn 1 for prompt cache stability"
+    );
 
     faux.push(submit_plan());
     send(window, "/plan Revisit the parser", cx);

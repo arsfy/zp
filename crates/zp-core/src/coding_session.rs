@@ -551,6 +551,7 @@ fn with_session_tools(
 }
 
 impl CodingHooks {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         blobs: &BlobStore,
         permissions: Option<&Arc<PermissionGate>>,
