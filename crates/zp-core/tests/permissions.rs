@@ -1103,3 +1103,72 @@ async fn the_approver_is_told_while_a_review_runs() {
         [(call_id.clone(), true), (call_id, false)]
     );
 }
+
+#[tokio::test]
+async fn apply_patch_respects_edit_mode_and_flags_outside_project_paths() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let outside_dir = tempfile::tempdir().unwrap();
+    let outside_root = outside_dir.path().canonicalize().unwrap();
+    let outside_file = outside_root.join("escaped.txt");
+    let moved_outside = outside_root.join("moved_out.txt");
+    std::fs::write(root.join("inside.txt"), "old\n").unwrap();
+    std::fs::write(root.join("to_move.txt"), "stay\n").unwrap();
+
+    let in_project_patch = "\
+*** Begin Patch
+*** Update File: inside.txt
+@@
+-old
++new
+*** End Patch
+";
+    let outside_add_patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+oops\n*** End Patch\n",
+        outside_file.display()
+    );
+    let move_outside_patch = format!(
+        "*** Begin Patch\n*** Update File: to_move.txt\n*** Move to: {}\n@@\n-stay\n+escaped\n*** End Patch\n",
+        moved_outside.display()
+    );
+
+    let faux = FauxProvider::default();
+    faux.push(call("apply_patch", json!({ "patch": in_project_patch })));
+    faux.push(call("apply_patch", json!({ "patch": outside_add_patch })));
+    faux.push(call("apply_patch", json!({ "patch": move_outside_patch })));
+    faux.push(FauxResponse::text("done"));
+
+    let approver = Arc::new(Scripted::default());
+    approver
+        .answers
+        .lock()
+        .unwrap()
+        .extend([Decision::Deny(None), Decision::Deny(None)]);
+
+    let coding = session(&faux, &root, PermissionMode::AutoEdit, approver.clone());
+    let output = results(&coding.prompt("patch files").await.unwrap());
+
+    assert_eq!(output.len(), 3);
+    assert!(!output[0].0, "in-project patch runs in AutoEdit");
+    assert!(output[1].0, "outside Add File was blocked");
+    assert!(output[2].0, "Move to outside project was blocked");
+
+    assert_eq!(
+        std::fs::read_to_string(root.join("inside.txt")).unwrap(),
+        "new\n"
+    );
+    assert!(!outside_file.exists());
+    assert!(root.join("to_move.txt").exists());
+    assert!(!moved_outside.exists());
+
+    let requests = approver.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].reasons,
+        [AskReason::OutsideProject(vec![outside_file])]
+    );
+    assert_eq!(
+        requests[1].reasons,
+        [AskReason::OutsideProject(vec![moved_outside])]
+    );
+}

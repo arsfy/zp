@@ -16,6 +16,28 @@ pub fn describe_call(tool: &str, args: &Value, max_chars: usize) -> String {
             text
         }
         "write" | "edit" | "ls" => field("path").to_owned(),
+        "apply_patch" => {
+            let patch = args
+                .get("patch")
+                .or_else(|| args.get("input"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match crate::apply_patch::patch_paths(patch) {
+                Ok(paths) if !paths.is_empty() => {
+                    const MAX_SHOWN: usize = 3;
+                    if paths.len() <= MAX_SHOWN {
+                        paths.join(", ")
+                    } else {
+                        format!(
+                            "{} (+{} more)",
+                            paths[..MAX_SHOWN].join(", "),
+                            paths.len() - MAX_SHOWN
+                        )
+                    }
+                }
+                _ => String::new(),
+            }
+        }
         "grep" | "find" => {
             let path = field("path");
             if path.is_empty() {
@@ -132,6 +154,22 @@ mod tests {
         assert_eq!(
             describe_call("bash", &json!({"command": "abcdef"}), 4),
             "$ ab…"
+        );
+        assert_eq!(
+            describe_call(
+                "apply_patch",
+                &json!({"patch": "*** Begin Patch\n*** Add File: a.rs\n+x\n*** Update File: b.rs\n@@\n-1\n+2\n*** End Patch"}),
+                80
+            ),
+            "a.rs, b.rs"
+        );
+        assert_eq!(
+            describe_call(
+                "apply_patch",
+                &json!({"input": "*** Begin Patch\n*** Add File: a.rs\n+1\n*** Add File: b.rs\n+2\n*** Add File: c.rs\n+3\n*** Delete File: d.rs\n*** End Patch"}),
+                80
+            ),
+            "a.rs, b.rs, c.rs (+1 more)"
         );
     }
 }

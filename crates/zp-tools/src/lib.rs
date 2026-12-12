@@ -1,11 +1,13 @@
-//! Built-in coding tools for ZP: `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`,
-//! `todo`, and `ask` (when the front end can put questions to the user).
+//! Built-in coding tools for ZP: `read`, `write`, `edit`, `apply_patch`, `bash`, `grep`,
+//! `find`, `ls`, `todo`, and `ask` (when the front end can put questions to the user).
 //!
 //! Each tool is bound to a working directory; relative paths resolve against it.
-//! `write` and `edit` return a [`FileChange`] (before/after content) as result `details`.
+//! `write` and `edit` return a [`FileChange`] (before/after content) as result `details`;
+//! `apply_patch` returns a `changes` array of file mutations.
 //! Output is truncated to [`DEFAULT_MAX_LINES`] lines or [`DEFAULT_MAX_BYTES`] bytes with
 //! a notice telling the model how to get the rest.
 
+pub mod apply_patch;
 mod ask;
 mod bash;
 mod describe;
@@ -28,6 +30,7 @@ use std::sync::Arc;
 
 use zp_agent::AgentTool;
 
+pub use apply_patch::ApplyPatchTool;
 pub use ask::{
     Answer, AskOutcome, AskRequest, AskTool, Asker, MAX_OPTIONS, MAX_QUESTIONS, Question,
     QuestionOption,
@@ -51,8 +54,16 @@ pub use truncate::{
 pub use write::WriteTool;
 
 /// Names of all built-in tools created by [`create_tool`] (`ask` needs an [`Asker`]).
-pub const ALL_TOOLS: [&str; 8] = [
-    "read", "bash", "edit", "write", "grep", "find", "ls", "todo",
+pub const ALL_TOOLS: [&str; 9] = [
+    "read",
+    "bash",
+    "edit",
+    "write",
+    "apply_patch",
+    "grep",
+    "find",
+    "ls",
+    "todo",
 ];
 
 /// Names of the tools that cannot modify anything.
@@ -65,6 +76,7 @@ pub fn create_tool(name: &str, cwd: &Path) -> Option<Arc<dyn AgentTool>> {
         "bash" => Arc::new(BashTool::new(cwd)),
         "edit" => Arc::new(EditTool::new(cwd)),
         "write" => Arc::new(WriteTool::new(cwd)),
+        "apply_patch" => Arc::new(ApplyPatchTool::new(cwd)),
         "grep" => Arc::new(GrepTool::new(cwd)),
         "find" => Arc::new(FindTool::new(cwd)),
         "ls" => Arc::new(LsTool::new(cwd)),

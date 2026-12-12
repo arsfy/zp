@@ -66,7 +66,15 @@ fn every_tool_has_a_valid_declaration() {
     assert_eq!(
         names,
         [
-            "read", "bash", "edit", "write", "grep", "find", "ls", "todo"
+            "read",
+            "bash",
+            "edit",
+            "write",
+            "apply_patch",
+            "grep",
+            "find",
+            "ls",
+            "todo"
         ]
     );
     tools.push(std::sync::Arc::new(zp_tools::AskTool::new(

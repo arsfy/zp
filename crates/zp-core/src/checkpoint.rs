@@ -215,6 +215,33 @@ struct StoredDetails {
     removed: usize,
 }
 
+/// An inline file change emitted by a tool (`write`, `edit`, or entries of `apply_patch`),
+/// where `after` may be absent/`null` for deletions.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineChange {
+    path: String,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+fn parse_inline_change(details: &Value) -> Option<InlineChange> {
+    let obj = details.as_object()?;
+    if obj.contains_key("beforeHash") || obj.contains_key("afterHash") {
+        return None;
+    }
+    if !obj.contains_key("before") && !obj.contains_key("after") {
+        return None;
+    }
+    let change: InlineChange = serde_json::from_value(details.clone()).ok()?;
+    if change.before.is_none() && change.after.is_none() {
+        return None;
+    }
+    Some(change)
+}
+
 impl RecordedChange {
     /// Stores both versions in `store` and records the change between them.
     pub fn store(
@@ -239,8 +266,8 @@ impl RecordedChange {
         })
     }
 
-    /// Reads a change from tool result `details`: the stored form, or the inline
-    /// [`FileChange`] of the tools.
+    /// Reads a change from tool result `details`: the stored form, or an inline change
+    /// (including `write` / `edit` [`FileChange`] and `apply_patch` deletion records).
     pub fn from_details(details: &Value) -> Option<Self> {
         if details.get("beforeHash").is_some() || details.get("afterHash").is_some() {
             let stored: StoredDetails = serde_json::from_value(details.clone()).ok()?;
@@ -252,14 +279,29 @@ impl RecordedChange {
                 removed: stored.removed,
             });
         }
-        let change = FileChange::from_details(details)?;
-        let (added, removed) = change.line_stats();
+        if let Some(change) = FileChange::from_details(details) {
+            let (added, removed) = change.line_stats();
+            return Some(Self {
+                path: PathBuf::from(&change.path),
+                before: change.before.map_or(ContentRef::Absent, |text| {
+                    ContentRef::Inline(Arc::from(text))
+                }),
+                after: ContentRef::Inline(Arc::from(change.after)),
+                added,
+                removed,
+            });
+        }
+        let inline = parse_inline_change(details)?;
+        let (added, removed) =
+            crate::diff::line_stats(inline.before.as_deref(), inline.after.as_deref());
         Some(Self {
-            path: PathBuf::from(&change.path),
-            before: change.before.map_or(ContentRef::Absent, |text| {
+            path: PathBuf::from(inline.path),
+            before: inline.before.map_or(ContentRef::Absent, |text| {
                 ContentRef::Inline(Arc::from(text))
             }),
-            after: ContentRef::Inline(Arc::from(change.after)),
+            after: inline.after.map_or(ContentRef::Absent, |text| {
+                ContentRef::Inline(Arc::from(text))
+            }),
             added,
             removed,
         })
@@ -298,19 +340,43 @@ impl RecordedChange {
     }
 }
 
-/// Moves the contents of a tool's inline [`FileChange`] details into `store`; `None`
-/// when `details` are not an inline change.
+/// Moves the contents of a tool's inline file change details (single [`FileChange`] or
+/// multi-file `{"changes": [...]}` array) into `store`; `None` when `details` contain no
+/// inline changes.
 pub fn store_tool_change(store: &BlobStore, details: &Value) -> Option<anyhow::Result<Value>> {
-    if details.get("beforeHash").is_some() {
-        return None;
+    if let Some(entries) = details.get("changes").and_then(Value::as_array) {
+        if !entries.iter().any(|entry| parse_inline_change(entry).is_some()) {
+            return None;
+        }
+        return Some((|| {
+            let mut stored_entries = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if let Some(inline) = parse_inline_change(entry) {
+                    let recorded = RecordedChange::store(
+                        store,
+                        &inline.path,
+                        inline.before.as_deref(),
+                        inline.after.as_deref(),
+                    )?;
+                    stored_entries.push(recorded.to_details());
+                } else {
+                    stored_entries.push(entry.clone());
+                }
+            }
+            let mut updated = details.clone();
+            if let Some(obj) = updated.as_object_mut() {
+                obj.insert("changes".into(), Value::Array(stored_entries));
+            }
+            Ok(updated)
+        })());
     }
-    let change = FileChange::from_details(details)?;
+    let inline = parse_inline_change(details)?;
     Some(
         RecordedChange::store(
             store,
-            &change.path,
-            change.before.as_deref(),
-            Some(&change.after),
+            &inline.path,
+            inline.before.as_deref(),
+            inline.after.as_deref(),
         )
         .map(|recorded| recorded.to_details()),
     )
@@ -360,5 +426,131 @@ mod tests {
         assert_eq!(back, created);
         assert!(back.is_creation() && !back.is_deletion());
         assert_eq!(back.before.load(&store).unwrap(), None);
+    }
+
+    #[test]
+    fn inline_deletion_and_multi_file_changes_round_trip() {
+        let store = BlobStore::in_memory();
+        let inline_delete = serde_json::json!({
+            "path": "/p/gone.txt",
+            "before": "line 1\nline 2\n",
+            "after": null
+        });
+        let from_inline = RecordedChange::from_details(&inline_delete).unwrap();
+        assert!(from_inline.is_deletion());
+        assert_eq!((from_inline.added, from_inline.removed), (0, 2));
+
+        let multi = serde_json::json!({
+            "changes": [
+                {"path": "/p/added.txt", "before": null, "after": "hello\n"},
+                {"path": "/p/edited.txt", "before": "old\n", "after": "new\n"},
+                {"path": "/p/gone.txt", "before": "bye\n", "after": null}
+            ]
+        });
+        let stored = store_tool_change(&store, &multi).unwrap().unwrap();
+        assert!(
+            store_tool_change(&store, &stored).is_none(),
+            "already stored multi-file changes are not rewritten again"
+        );
+        let changes = RecordedChange::all_from_details(&stored);
+        assert_eq!(changes.len(), 3);
+        assert!(changes[0].is_creation());
+        assert_eq!(&*changes[0].after.load(&store).unwrap().unwrap(), "hello\n");
+        assert_eq!(&*changes[1].before.load(&store).unwrap().unwrap(), "old\n");
+        assert_eq!(&*changes[1].after.load(&store).unwrap().unwrap(), "new\n");
+        assert!(changes[2].is_deletion());
+        assert_eq!(&*changes[2].before.load(&store).unwrap().unwrap(), "bye\n");
+        assert_eq!(changes[2].after.load(&store).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn apply_patch_stored_in_changelog_and_reverted_via_restore_plan() {
+        use tokio_util::sync::CancellationToken;
+        use zp_agent::{AgentMessage, AgentTool as _, ToolContext};
+        use zp_ai::{Message, ToolCall, ToolResultMessage};
+        use zp_session::Session;
+        use zp_tools::ApplyPatchTool;
+
+        use crate::changes::{ChangeLog, Scope};
+        use crate::restore::RestorePlan;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("update.txt"), "before\n").unwrap();
+        std::fs::write(root.join("delete.txt"), "goodbye\n").unwrap();
+        std::fs::write(root.join("old.txt"), "move me\n").unwrap();
+
+        let patch = "\
+*** Begin Patch
+*** Add File: add.txt
++created
+*** Update File: update.txt
+@@
+-before
++after
+*** Delete File: delete.txt
+*** Update File: old.txt
+*** Move to: sub/new.txt
+@@
+-move me
++moved and edited
+*** End Patch
+";
+        let tool = ApplyPatchTool::new(root);
+        let result = tool
+            .execute(
+                serde_json::json!({ "patch": patch }),
+                ToolContext::detached("patch-1", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+
+        let store = BlobStore::in_memory();
+        let raw_details = result.details.expect("apply_patch emits details");
+        let stored_details = store_tool_change(&store, &raw_details)
+            .expect("inline changes are stored")
+            .unwrap();
+
+        let mut session = Session::in_memory(root);
+        session
+            .append_message(AgentMessage::user("apply a multi-file patch"))
+            .unwrap();
+        let call = ToolCall {
+            id: "patch-1".into(),
+            name: "apply_patch".into(),
+            arguments: serde_json::json!({ "patch": patch }),
+        };
+        let mut tool_msg = ToolResultMessage::text(&call, "ok", false);
+        tool_msg.details = Some(stored_details);
+        session
+            .append_message(AgentMessage::Llm(Message::ToolResult(tool_msg)))
+            .unwrap();
+
+        let log = ChangeLog::from_path(&session.branch_path(None));
+        assert_eq!(log.tool_changes("patch-1").len(), 5);
+        assert_eq!(log.files(Scope::Session).len(), 5);
+
+        let targets = log.revert_targets(Scope::Group(0), None);
+        let plan = RestorePlan::prepare(&targets, &store).unwrap();
+        assert_eq!(plan.conflicts().count(), 0);
+        let applied = plan.apply(false, &store);
+        assert!(applied.error.is_none(), "{:?}", applied.error);
+        assert!(applied.changed_since_prepare.is_empty());
+
+        // Everything is back to its original pre-patch state!
+        assert!(!root.join("add.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("update.txt")).unwrap(),
+            "before\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("delete.txt")).unwrap(),
+            "goodbye\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("old.txt")).unwrap(),
+            "move me\n"
+        );
+        assert!(!root.join("sub/new.txt").exists());
     }
 }
