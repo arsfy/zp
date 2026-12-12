@@ -17,7 +17,7 @@ env:
 
 jobs:
   validate:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -35,9 +35,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: blacksmith-6vcpu-macos-15
+          - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: blacksmith-6vcpu-macos-15
+          - runner: macos-15-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     env:
@@ -97,9 +97,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: blacksmith-4vcpu-ubuntu-2204
+          - runner: ubuntu-22.04
             arch: x86_64
-          - runner: blacksmith-4vcpu-ubuntu-2204-arm
+          - runner: ubuntu-22.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -129,7 +129,7 @@ jobs:
 
   windows:
     needs: validate
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -149,7 +149,7 @@ jobs:
 
   publish:
     needs: [validate, macos, linux, windows]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
