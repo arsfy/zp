@@ -11,6 +11,7 @@ pub mod checkpoint;
 pub mod coding_session;
 pub mod commit_message;
 pub mod compaction;
+pub mod context_updates;
 pub mod credentials;
 pub mod diff;
 pub mod fs;
