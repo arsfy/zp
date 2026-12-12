@@ -80,7 +80,45 @@ pub fn describe_call(tool: &str, args: &Value, max_chars: usize) -> String {
             .and_then(|question| question["question"].as_str())
             .unwrap_or_default()
             .to_owned(),
-        "subagent" => field("task").to_owned(),
+        "subagent" | "spawn_agent" => field("task").to_owned(),
+        "send_agent_input" => {
+            let id = field("agent_id");
+            let message = field("message");
+            let prefix = if args.get("interrupt").and_then(Value::as_bool) == Some(true) {
+                "interrupt "
+            } else {
+                ""
+            };
+            match (id.is_empty(), message.is_empty()) {
+                (false, false) => format!("{prefix}{id}: {message}"),
+                (false, true) => format!("{prefix}{id}"),
+                (true, false) => format!("{prefix}{message}"),
+                (true, true) => String::new(),
+            }
+        }
+        "wait_agent" => {
+            let ids = args
+                .get("agent_ids")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            if args.get("wait_all").and_then(Value::as_bool) == Some(true) {
+                if ids.is_empty() {
+                    "all".to_owned()
+                } else {
+                    format!("all: {ids}")
+                }
+            } else {
+                ids
+            }
+        }
+        "close_agent" => field("agent_id").to_owned(),
         _ => other_tool(args),
     };
     shorten(&summary, max_chars)
@@ -206,6 +244,42 @@ mod tests {
         assert_eq!(
             describe_call("write_stdin", &json!({"session_id": 3, "kill": true}), 80),
             "session #3 (kill)"
+        );
+        assert_eq!(
+            describe_call("spawn_agent", &json!({"task": "audit parser"}), 80),
+            "audit parser"
+        );
+        assert_eq!(
+            describe_call(
+                "send_agent_input",
+                &json!({"agent_id": "agent-1", "message": "also check tests"}),
+                80
+            ),
+            "agent-1: also check tests"
+        );
+        assert_eq!(
+            describe_call(
+                "send_agent_input",
+                &json!({"agent_id": "agent-1", "message": "stop and fix foo", "interrupt": true}),
+                80
+            ),
+            "interrupt agent-1: stop and fix foo"
+        );
+        assert_eq!(
+            describe_call(
+                "wait_agent",
+                &json!({"agent_ids": ["agent-1", "agent-2"], "wait_all": true}),
+                80
+            ),
+            "all: agent-1, agent-2"
+        );
+        assert_eq!(
+            describe_call("wait_agent", &json!({"agent_ids": ["agent-1"]}), 80),
+            "agent-1"
+        );
+        assert_eq!(
+            describe_call("close_agent", &json!({"agent_id": "agent-1"}), 80),
+            "agent-1"
         );
     }
 }
