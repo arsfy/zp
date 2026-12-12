@@ -83,7 +83,7 @@ impl PermissionMode {
 pub enum ToolKind {
     /// Reads files (`read`, `grep`, `find`, `ls`).
     Read,
-    /// Changes files (`write`, `edit`).
+    /// Changes files (`write`, `edit`, `apply_patch`).
     Edit,
     /// Runs commands (`bash`).
     Execute,
@@ -97,7 +97,7 @@ impl ToolKind {
     pub fn of(tool: &str) -> Self {
         match tool {
             "read" | "grep" | "find" | "ls" => Self::Read,
-            "write" | "edit" => Self::Edit,
+            "write" | "edit" | "apply_patch" => Self::Edit,
             "bash" => Self::Execute,
             "ask" | "todo" => Self::Interaction,
             _ => Self::Other,
@@ -342,6 +342,18 @@ pub fn tool_paths(tool: &str, args: &Value, cwd: &Path) -> Vec<PathBuf> {
     };
     match tool {
         "read" | "write" | "edit" => path(None).into_iter().collect(),
+        "apply_patch" => args
+            .get("patch")
+            .or_else(|| args.get("input"))
+            .and_then(Value::as_str)
+            .and_then(|patch| zp_tools::apply_patch::patch_paths(patch).ok())
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|p| canonical(&zp_tools::resolve_path(cwd, &p)))
+                    .collect()
+            })
+            .unwrap_or_default(),
         "ls" | "grep" | "find" => path(Some(".")).into_iter().collect(),
         _ => Vec::new(),
     }
