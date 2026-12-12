@@ -598,6 +598,8 @@ async fn write_enabled_thread_records_changes_incrementally_into_change_log() {
     assert!(close_changes.is_empty(), "already collected by wait_agent");
 
     let log = session.change_log();
+    let spawn = tool_results(&messages, SPAWN_AGENT_TOOL)[0];
+    assert_eq!(log.tool_changes(&spawn.tool_call_id).len(), 2);
     assert_eq!(log.tool_changes(&waits[0].tool_call_id).len(), 1);
     assert_eq!(log.tool_changes(&waits[1].tool_call_id).len(), 1);
     let summary = &wait_summaries(waits[1])[0];

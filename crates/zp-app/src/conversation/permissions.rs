@@ -460,13 +460,13 @@ impl ConversationView {
             .iter()
             .any(|r| matches!(r, AskReason::OutsideProject(_)));
         // A subagent with write access asks about its changes and commands on its own card.
-        let from_subagent = request.tool_name != zp_core::subagents::TOOL_NAME
+        let from_subagent = !super::subagents::is_card(&request.tool_name)
             && self
                 .transcript
                 .row_of_tool(call_id)
                 .and_then(|row| self.transcript.assistant(row))
                 .and_then(|message| message.tool_calls().find(|call| call.id == call_id))
-                .is_some_and(|call| call.name == zp_core::subagents::TOOL_NAME);
+                .is_some_and(|call| super::subagents::is_card(&call.name));
         let title = match request.kind {
             ToolKind::Execute if from_subagent => "Let the subagent run this command?",
             ToolKind::Execute => "Run this command?",
@@ -477,7 +477,7 @@ impl ConversationView {
             ToolKind::Edit if outside => "Change a file outside the project?",
             ToolKind::Edit => "Apply this change?",
             ToolKind::Read => "Read outside the project?",
-            ToolKind::Other if request.tool_name == zp_core::subagents::TOOL_NAME => {
+            ToolKind::Other if super::subagents::is_card(&request.tool_name) => {
                 "Start this subagent?"
             }
             ToolKind::Interaction | ToolKind::Other => "Allow this tool call?",
@@ -648,7 +648,7 @@ fn subagent_request_details(
     request: &zp_core::permissions::PermissionRequest,
     cx: &Context<ConversationView>,
 ) -> Option<AnyElement> {
-    if request.tool_name != zp_core::subagents::TOOL_NAME {
+    if !super::subagents::is_card(&request.tool_name) {
         return None;
     }
     let colors = cx.theme().colors.clone();

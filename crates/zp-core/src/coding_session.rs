@@ -1075,16 +1075,25 @@ impl CodingSession {
     /// What subagent call `call_id` did: live from this process, else its stored
     /// transcript (`transcript` from its report).
     pub fn subagent_run(&self, call_id: &str, transcript: Option<&str>) -> Option<Arc<RunLog>> {
-        self.subagent_runs.get(call_id).or_else(|| {
-            let log = RunLog::load(&self.blobs, transcript?)
-                .inspect_err(|error| tracing::warn!(%error, "could not load a subagent's run"))
-                .ok()?;
-            Some(Arc::new(log))
-        })
+        self.subagent_runs
+            .get(call_id)
+            .or_else(|| {
+                let spawn = self.subagent_threads()?.spawn_call(call_id)?;
+                self.subagent_runs.get(&spawn)
+            })
+            .or_else(|| {
+                let log = RunLog::load(&self.blobs, transcript?)
+                    .inspect_err(|error| tracing::warn!(%error, "could not load a subagent's run"))
+                    .ok()?;
+                Some(Arc::new(log))
+            })
     }
 
     /// Cancels a queued or running subagent.
     pub fn cancel_subagent(&self, call_id: &str) {
+        if let Some(threads) = self.subagent_threads() {
+            threads.cancel_turn(call_id);
+        }
         if let Some(tool) = self
             .tool_inputs
             .lock()

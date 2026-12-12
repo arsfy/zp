@@ -43,11 +43,20 @@ pub struct ChangeRecord {
     pub entry_id: String,
     /// The tool call that made it (none for restores).
     pub tool_call_id: Option<String>,
+    /// Original card for a change collected by wait_agent or close_agent.
+    spawn_call_id: Option<String>,
     pub change: RecordedChange,
     /// Whether a later, still-active restore reverted this change.
     pub reverted: bool,
     /// Entry ids reverted by this restore, for this file.
     reverts: Vec<String>,
+}
+
+impl ChangeRecord {
+    fn belongs_to(&self, call_id: &str) -> bool {
+        self.tool_call_id.as_deref() == Some(call_id)
+            || self.spawn_call_id.as_deref() == Some(call_id)
+    }
 }
 
 /// A recorded change targeted by a restore. Paths distinguish files in restore entries.
@@ -274,12 +283,37 @@ impl ChangeLog {
                     // A failed `write` / `edit` changed nothing; a subagent that failed
                     // after editing lists the changes it made.
                     let changes = match &result.details {
+                        Some(details)
+                            if matches!(
+                                result.tool_name.as_str(),
+                                crate::subagents::WAIT_AGENT_TOOL
+                                    | crate::subagents::CLOSE_AGENT_TOOL
+                            ) =>
+                        {
+                            details
+                                .get("changes")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|item| {
+                                    let spawn = item
+                                        .get("spawnCallId")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
+                                    Some((RecordedChange::from_details(item)?, spawn))
+                                })
+                                .collect()
+                        }
                         Some(details) if details.get("changes").is_some() => {
                             RecordedChange::all_from_details(details)
+                                .into_iter()
+                                .map(|change| (change, None))
+                                .collect()
                         }
-                        Some(details) if !result.is_error => {
-                            RecordedChange::from_details(details).into_iter().collect()
-                        }
+                        Some(details) if !result.is_error => RecordedChange::from_details(details)
+                            .map(|change| (change, None))
+                            .into_iter()
+                            .collect(),
                         _ => Vec::new(),
                     };
                     if changes.is_empty() {
@@ -300,13 +334,18 @@ impl ChangeLog {
                     let group = log.groups.last_mut().expect("a group exists");
                     group
                         .changes
-                        .extend(changes.into_iter().map(|change| ChangeRecord {
-                            entry_id: entry.id.clone(),
-                            tool_call_id: Some(result.tool_call_id.clone()),
-                            change,
-                            reverted: false,
-                            reverts: Vec::new(),
-                        }));
+                        .extend(
+                            changes
+                                .into_iter()
+                                .map(|(change, spawn_call_id)| ChangeRecord {
+                                    spawn_call_id,
+                                    entry_id: entry.id.clone(),
+                                    tool_call_id: Some(result.tool_call_id.clone()),
+                                    change,
+                                    reverted: false,
+                                    reverts: Vec::new(),
+                                }),
+                        );
                 }
                 AgentMessage::Custom(custom) if custom.custom_type == FILE_RESTORE_TYPE => {
                     let details = match custom
@@ -341,6 +380,7 @@ impl ChangeLog {
                         .map(|change| ChangeRecord {
                             entry_id: entry.id.clone(),
                             tool_call_id: None,
+                            spawn_call_id: None,
                             reverted: false,
                             reverts: details
                                 .sources
@@ -493,7 +533,7 @@ impl ChangeLog {
     pub fn tool_reverted(&self, call_id: &str) -> bool {
         let mut records = self
             .records(Scope::Session)
-            .filter(|record| record.tool_call_id.as_deref() == Some(call_id))
+            .filter(|record| record.belongs_to(call_id))
             .peekable();
         records.peek().is_some() && records.all(|record| record.reverted)
     }
@@ -501,7 +541,7 @@ impl ChangeLog {
     /// The changes of tool call `call_id`, in order.
     pub fn tool_changes(&self, call_id: &str) -> Vec<&ChangeRecord> {
         self.records(Scope::Session)
-            .filter(|record| record.tool_call_id.as_deref() == Some(call_id))
+            .filter(|record| record.belongs_to(call_id))
             .collect()
     }
 
@@ -548,7 +588,7 @@ impl ChangeLog {
             group
                 .changes
                 .iter()
-                .any(|record| record.tool_call_id.as_deref() == Some(tool_call_id))
+                .any(|record| record.belongs_to(tool_call_id))
         })
     }
 

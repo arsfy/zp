@@ -895,11 +895,11 @@ impl ConversationView {
         let first_subagent = super::subagents::first_subagent_block(message);
         for (block, content) in message.content.iter().enumerate() {
             column = match content {
-                AssistantContent::ToolCall(call) if call.name == zp_core::subagents::TOOL_NAME => {
+                AssistantContent::ToolCall(call) if super::subagents::is_card(&call.name) => {
                     if Some(block) == first_subagent {
                         let calls: Vec<ToolCall> = message
                             .tool_calls()
-                            .filter(|call| call.name == zp_core::subagents::TOOL_NAME)
+                            .filter(|call| super::subagents::is_card(&call.name))
                             .cloned()
                             .collect();
                         column.child(self.render_subagent_group(row, &calls, cx))
@@ -1109,7 +1109,7 @@ impl ConversationView {
             Some(ToolStatus::Done | ToolStatus::Error) => false,
         };
         let display = AppSettings::transcript(cx);
-        let subagent = call.name == zp_core::subagents::TOOL_NAME;
+        let subagent = super::subagents::is_card(&call.name);
         let mut kind = if changed_file || matches!(call.name.as_str(), "write" | "edit") {
             display.file_edits()
         } else if call.name == "bash" {
@@ -1135,6 +1135,22 @@ impl ConversationView {
 
     /// The report of subagent call `id`, while it runs and once it is done.
     pub(super) fn subagent_report(&self, id: &str) -> Option<zp_core::subagents::Report> {
+        if let Some(snapshot) = self.transcript.thread_report(id) {
+            return Some(
+                self.coding
+                    .as_ref()
+                    .and_then(|coding| coding.subagent_threads())
+                    .and_then(|threads| threads.card_report(id))
+                    .unwrap_or_else(|| {
+                        // A persisted running snapshot has no live worker after restart.
+                        let mut report = snapshot.clone();
+                        if report.status.is_active() {
+                            report.status = SubagentStatus::Cancelled;
+                        }
+                        report
+                    }),
+            );
+        }
         self.transcript
             .tool(id)?
             .details
@@ -1147,7 +1163,7 @@ impl ConversationView {
         let mono = cx.theme().metrics.mono_font.clone();
         let state = self.transcript.tool(&call.id);
         let status = state.map(|state| state.status);
-        let is_subagent = call.name == zp_core::subagents::TOOL_NAME;
+        let is_subagent = super::subagents::is_card(&call.name);
         let subagent = is_subagent
             .then(|| self.subagent_report(&call.id))
             .flatten();
@@ -1406,7 +1422,7 @@ impl ConversationView {
         let mono = cx.theme().metrics.mono_font.clone();
         let state = self.transcript.tool(&call.id);
         let status = state.map(|state| state.status);
-        if call.name == zp_core::subagents::TOOL_NAME
+        if super::subagents::is_card(&call.name)
             && let Some(state) = state
             && let Some(report) = self.subagent_report(&call.id)
         {

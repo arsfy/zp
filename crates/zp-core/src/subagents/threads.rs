@@ -27,8 +27,9 @@ use crate::permissions::PermissionGate;
 use super::run::{RunLog, RunRecorder, SubagentRuns};
 use super::settings::{Approval, SubagentSettings};
 use super::{
-    BuiltChildAgent, MAX_CONTEXT_BYTES, MAX_RESULT_BYTES, Runner, TRUNCATED_NOTE, Task,
-    apply_profile_schema, ask_delegation_approval, build_native_child_agent, resolve_task,
+    BuiltChildAgent, Live, MAX_CONTEXT_BYTES, MAX_RESULT_BYTES, Report, Runner, Status,
+    TRUNCATED_NOTE, Task, apply_profile_schema, ask_delegation_approval, build_native_child_agent,
+    resolve_task,
 };
 
 pub const SPAWN_AGENT_TOOL: &str = "spawn_agent";
@@ -59,6 +60,15 @@ pub enum ThreadStatus {
 }
 
 impl ThreadStatus {
+    pub fn card_status(self) -> Status {
+        match self {
+            Self::Running => Status::Running,
+            Self::Failed => Status::Failed,
+            Self::Cancelled => Status::Cancelled,
+            Self::Idle | Self::Completed | Self::Closed => Status::Completed,
+        }
+    }
+
     pub fn is_running(self) -> bool {
         matches!(self, Self::Running)
     }
@@ -129,6 +139,8 @@ struct ThreadState {
 }
 
 struct ManagedThread {
+    spawn_call: String,
+    progress: Arc<Mutex<Live>>,
     id: String,
     ordinal: usize,
     root: PathBuf,
@@ -187,7 +199,7 @@ impl ManagedThread {
 
     /// Collects newly accumulated usage and file changes since the previous collection,
     /// returning the current [`ThreadSummary`] along with the uncollected deltas.
-    fn collect_snapshot(&self) -> (ThreadSummary, UsageTotals, Vec<RecordedChange>) {
+    fn collect_snapshot(&self) -> (ThreadSummary, UsageTotals, Vec<Value>) {
         let mut state = self.lock_state();
         // Refresh usage from the child's completed messages if it is not closed.
         if !state.status.is_closed() {
@@ -202,7 +214,15 @@ impl ManagedThread {
         let new_changes = {
             let changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
             let start = state.reported_changes.min(changes.len());
-            let slice = changes[start..].to_vec();
+            // One wait may collect changes from several cards.
+            let slice = changes[start..]
+                .iter()
+                .map(|change| {
+                    let mut details = change.to_details();
+                    details["spawnCallId"] = json!(self.spawn_call);
+                    details
+                })
+                .collect();
             state.reported_changes = changes.len();
             slice
         };
@@ -359,12 +379,23 @@ impl SubagentThreadManager {
             call_id,
             changes.clone(),
         );
-        let recorder = self.runs.start(&agent_id);
+        let recorder = self.runs.start(call_id);
+        let progress = Arc::new(Mutex::new(Live::new(Report::queued(&task))));
+        let updates = progress.clone();
         let record_handle = recorder.clone();
-        let subscription = agent.subscribe(move |event| record_handle.apply(event));
+        let subscription = agent.subscribe(move |event| {
+            record_handle.apply(event);
+            let mut live = updates.lock().unwrap_or_else(PoisonError::into_inner);
+            live.apply(event);
+            if matches!(event, zp_agent::AgentEvent::MessageEnd { message } if message.as_assistant().is_some()) {
+                live.report.model_requests += 1;
+            }
+        });
         let turn_cancel = CancellationToken::new();
 
         let thread = Arc::new(ManagedThread {
+            spawn_call: call_id.to_owned(),
+            progress,
             id: agent_id.clone(),
             ordinal,
             root: task.scope.root.clone(),
@@ -739,7 +770,7 @@ impl SubagentThreadManager {
             details["deltaUsage"] = serde_json::to_value(&total_delta).unwrap_or(Value::Null);
         }
         if !all_changes.is_empty() {
-            details["changes"] = all_changes.iter().map(RecordedChange::to_details).collect();
+            details["changes"] = Value::Array(all_changes);
         }
 
         if cancelled {
@@ -815,7 +846,7 @@ impl SubagentThreadManager {
             details["deltaUsage"] = serde_json::to_value(&delta_usage).unwrap_or(Value::Null);
         }
         if !new_changes.is_empty() {
-            details["changes"] = new_changes.iter().map(RecordedChange::to_details).collect();
+            details["changes"] = Value::Array(new_changes);
         }
 
         let text = format_close_text(&summary);
@@ -846,6 +877,49 @@ impl SubagentThreadManager {
             thread.notify.notify_waiters();
         }
         self.state_notify.notify_waiters();
+    }
+
+    /// Resolve the short thread id only within this manager. Card and run keys are
+    /// the original spawn calls, which remain distinct across session reloads.
+    pub(crate) fn spawn_call(&self, agent_id: &str) -> Option<String> {
+        self.lock_threads()
+            .get(agent_id)
+            .map(|thread| thread.spawn_call.clone())
+    }
+
+    fn by_spawn(&self, call_id: &str) -> Option<Arc<ManagedThread>> {
+        self.lock_threads()
+            .values()
+            .find(|t| t.spawn_call == call_id)
+            .cloned()
+    }
+
+    pub(crate) fn cancel_turn(&self, call_id: &str) {
+        if let Some(thread) = self.by_spawn(call_id) {
+            let cancel = thread.lock_state().turn_cancel.clone();
+            if let Some(cancel) = cancel {
+                cancel.cancel();
+                thread.agent.abort();
+            }
+        }
+    }
+
+    /// Current card progress without consuming usage or change deltas.
+    pub fn card_report(&self, call_id: &str) -> Option<Report> {
+        let thread = self.by_spawn(call_id)?;
+        let state = thread.lock_state();
+        let live = thread
+            .progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut report = live.report.clone();
+        report.status = state.status.card_status();
+        report.usage.clone_from(&state.usage);
+        report.transcript.clone_from(&state.transcript);
+        if report.status.is_active() {
+            report.activity = live.activity();
+        }
+        Some(report)
     }
 
     /// Snapshots of all threads created by this manager, ordered by creation.

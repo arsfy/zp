@@ -575,6 +575,70 @@ fn a_subagent_card_stays_open_while_it_runs_and_a_cancelled_one_does_not_count_a
 }
 
 #[gpui::test]
+fn persistent_subagent_card_keeps_streaming_after_parent_returns(cx: &mut TestAppContext) {
+    use zp_core::subagents::{Assignment, Profile, SubagentSettings};
+
+    let parent = FauxProvider::default();
+    let child = FauxProvider::new("child");
+    parent.push(FauxResponse::tool_call(
+        "spawn_agent",
+        json!({"task": "Investigate"}),
+    ));
+    parent.push(FauxResponse::text("Started"));
+    child.push(FauxResponse::blocks(vec![
+        FauxBlock::Text("Investigating the project".into()),
+        FauxBlock::WaitForCancellation,
+    ]));
+    let _data = setup_models(cx, &[&parent, &child], false);
+    cx.update(|cx| {
+        crate::store::AppSettings::update(cx, |settings| {
+            let mut config = SubagentSettings {
+                enabled: Some(true),
+                assignment: Some(Assignment::TaskProfiles),
+                default_profile: Some("worker".into()),
+                ..SubagentSettings::default()
+            };
+            config.profiles.insert(
+                "worker".into(),
+                Profile {
+                    model: child.model().qualified_id(),
+                    description: String::new(),
+                    thinking: zp_ai::ThinkingLevel::Low,
+                    writes: false,
+                    harness: None,
+                },
+            );
+            settings.subagents = Some(config);
+        })
+        .unwrap();
+    });
+    let (_dir, project) = project_dir();
+    let window = open(cx, &project);
+    let conversation = active(window, cx);
+    send(window, "Delegate it", cx);
+    idle(&conversation, 3, cx);
+    let visible = |selector: &'static str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds(selector)
+            .is_some()
+    };
+    assert!(visible("subagents-group", cx));
+    wait_until(cx, |cx| visible("subagent-activity", cx));
+    click(window, "subagent-card-0", cx);
+    cx.run_until_parked();
+    assert!(visible("subagent-run-task", cx));
+    let call = conversation.read_with(cx, |view, _| view.subagent_panel().0[0].clone());
+    assert!(conversation.read_with(cx, |view, _| {
+        view.subagent_run_log(&call).unwrap().streaming.is_some()
+    }));
+    click(window, "subagent-cancel", cx);
+    wait_until(cx, |cx| !visible("subagent-cancel", cx));
+    assert!(conversation.read_with(cx, |view, _| {
+        view.subagent_run_log(&call).unwrap().streaming.is_none()
+    }));
+}
+
+#[gpui::test]
 fn temporary_files_a_run_created_can_be_measured_and_deleted(cx: &mut TestAppContext) {
     let (_dir, project) = project_dir();
     // A temporary directory other than the one holding the test project.

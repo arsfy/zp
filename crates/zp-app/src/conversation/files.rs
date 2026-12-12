@@ -247,12 +247,7 @@ impl ConversationView {
         if targets.is_empty() {
             return;
         }
-        let subagent = self
-            .transcript
-            .tool(call_id)
-            .and_then(|state| state.details.as_ref())
-            .and_then(zp_core::subagents::Report::from_details)
-            .is_some();
+        let subagent = self.subagent_report(call_id).is_some();
         let files = targets
             .iter()
             .map(|target| self.display_path(&target.path))

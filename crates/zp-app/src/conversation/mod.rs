@@ -282,6 +282,7 @@ pub struct ConversationView {
     tokens_per_second: Option<f64>,
     progress: Entity<progress::RunProgress>,
     status_task: Option<Task<()>>,
+    thread_updates: HashMap<String, Task<()>>,
     /// The `/` or `@` completion menu.
     completion: Option<composer::Completion>,
     /// Scrolls the selected completion item into view.
@@ -433,6 +434,7 @@ impl ConversationView {
             tokens_per_second: None,
             progress: cx.new(|_| progress::RunProgress::default()),
             status_task: None,
+            thread_updates: HashMap::new(),
             completion: None,
             completion_scroll: ScrollHandle::new(),
             suppress_completion: None,
@@ -659,6 +661,37 @@ impl ConversationView {
             if let AgentEvent::AgentEnd { messages } = event {
                 self.collect_plan(messages, cx);
             }
+        }
+        // Background children can keep streaming after the parent has stopped.
+        for call in changes.running_threads {
+            self.thread_updates.entry(call.clone()).or_insert_with(|| {
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(STATUS_INTERVAL).await;
+                        let running = this.update(cx, |view, cx| {
+                            let row = view.transcript.row_of_tool(&call);
+                            if let Some(row) = row {
+                                view.list_state.remeasure_items(row..row + 1);
+                                cx.notify();
+                            }
+                            let active = row.is_some()
+                                && view
+                                    .coding
+                                    .as_ref()
+                                    .and_then(|coding| coding.subagent_threads())
+                                    .and_then(|threads| threads.card_report(&call))
+                                    .is_some_and(|report| report.status.is_active());
+                            if !active {
+                                view.thread_updates.remove(&call);
+                            }
+                            active
+                        });
+                        if !matches!(running, Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+            });
         }
         for &row in changes.dirty.iter().filter(|&&row| row < old_len) {
             self.list_state.remeasure_items(row..row + 1);

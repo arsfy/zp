@@ -10,6 +10,7 @@ use zp_ai::{
     now_ms,
 };
 use zp_core::UsageTotals;
+use zp_core::subagents::{self, Report, ThreadSummary};
 use zp_session::{EntryData, Session, SessionEntry};
 
 /// Execution state of a tool call.
@@ -97,6 +98,7 @@ impl Row {
 pub struct Changes {
     /// Rows whose content changed.
     pub dirty: BTreeSet<usize>,
+    pub(super) running_threads: HashSet<String>,
     /// Usage totals changed.
     pub usage: bool,
     /// The run ended.
@@ -109,6 +111,10 @@ pub struct Transcript {
     rows: Vec<Row>,
     tools: HashMap<String, ToolState>,
     tool_rows: HashMap<String, usize>,
+    // Short thread ids can be reused after a restart. Resolve each update as it
+    // arrives, keeping historical cards keyed by their original spawn call.
+    thread_calls: HashMap<String, String>,
+    thread_cards: HashMap<String, (Report, Option<String>)>,
     streaming: Option<(usize, StreamAccumulator)>,
     active_thinking: HashSet<usize>,
     usage: UsageTotals,
@@ -207,6 +213,61 @@ impl Transcript {
         self.tools.get(id)
     }
 
+    pub(super) fn thread_report(&self, call: &str) -> Option<&Report> {
+        Some(&self.thread_cards.get(call)?.0)
+    }
+
+    pub(super) fn thread_output(&self, call: &str) -> Option<&str> {
+        self.thread_cards.get(call)?.1.as_deref()
+    }
+
+    fn update_threads(&mut self, result: &zp_ai::ToolResultMessage, changes: &mut Changes) {
+        let Some(details) = &result.details else {
+            return;
+        };
+        let agents = details.get("agent").into_iter().chain(
+            details
+                .get("agents")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for value in agents {
+            let Ok(agent) = serde_json::from_value::<ThreadSummary>(value.clone()) else {
+                continue;
+            };
+            if result.tool_name == subagents::SPAWN_AGENT_TOOL {
+                self.thread_calls
+                    .insert(agent.id.clone(), result.tool_call_id.clone());
+            }
+            let Some(call) = self.thread_calls.get(&agent.id) else {
+                continue;
+            };
+            if agent.status.is_running() {
+                changes.running_threads.insert(call.clone());
+            }
+            let report = Report {
+                profile: agent.profile,
+                model: agent.model,
+                writes: agent.writes,
+                status: agent.status.card_status(),
+                usage: agent.usage,
+                transcript: details
+                    .get("transcript")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                elapsed_ms: 0,
+                model_requests: 0,
+                steps: Vec::new(),
+                step_count: 0,
+                activity: None,
+            };
+            self.thread_cards
+                .insert(call.clone(), (report, agent.error.or(agent.last_output)));
+            self.touch_tool(call, changes);
+        }
+    }
+
     /// The ID and result details of the last successful call of `tool`.
     pub fn latest_tool_details(&self, tool: &str) -> Option<(&str, &Value)> {
         self.rows.iter().rev().find_map(|row| match row {
@@ -270,7 +331,7 @@ impl Transcript {
         index
     }
 
-    fn touch_tool(&mut self, id: &str, changes: &mut Changes) {
+    fn touch_tool(&self, id: &str, changes: &mut Changes) {
         if let Some(&row) = self.tool_rows.get(id) {
             changes.dirty.insert(row);
         }
@@ -350,7 +411,13 @@ impl Transcript {
                 changes.usage = true;
             }
             AgentMessage::Llm(Message::ToolResult(result)) => {
-                if result.tool_name == zp_core::subagents::TOOL_NAME {
+                if subagents::THREAD_TOOL_NAMES.contains(&result.tool_name.as_str()) {
+                    self.update_threads(result, changes);
+                }
+                if matches!(
+                    result.tool_name.as_str(),
+                    subagents::TOOL_NAME | subagents::WAIT_AGENT_TOOL | subagents::CLOSE_AGENT_TOOL
+                ) {
                     self.usage.add_message(message);
                     changes.usage = true;
                 }
@@ -558,6 +625,62 @@ mod tests {
             name: "bash".into(),
             arguments: json!({"command": "ls"}),
         })
+    }
+
+    #[test]
+    fn persistent_subagent_cards_restore_wait_results_and_closed_transcripts() {
+        let mut messages = Vec::new();
+        let mut record = |id: &str, name: &str, details: Value| {
+            let call = ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: json!({}),
+            };
+            let mut result = ToolResultMessage::text(&call, "ok", false);
+            result.details = Some(details);
+            messages.push(
+                assistant(vec![AssistantContent::ToolCall(call)], StopReason::ToolUse).into(),
+            );
+            messages.push(result.into());
+        };
+        let agent = |id: &str, status: &str| {
+            json!({
+                "id": id, "status": status, "model": "worker", "turns": 1, "usage": {},
+                "lastOutput": format!("result of {id}")
+            })
+        };
+        record(
+            "a",
+            "spawn_agent",
+            json!({"agent": agent("agent-1", "running")}),
+        );
+        record(
+            "b",
+            "spawn_agent",
+            json!({"agent": agent("agent-2", "running")}),
+        );
+        record(
+            "w",
+            "wait_agent",
+            json!({"agents": [agent("agent-2", "failed"), agent("agent-1", "idle")], "deltaUsage": {"output": 12}}),
+        );
+        record(
+            "c",
+            "close_agent",
+            json!({"agent": agent("agent-1", "closed"), "transcript": "hash"}),
+        );
+        let transcript = restored(&messages);
+        assert_eq!(
+            transcript.thread_report("a").unwrap().transcript.as_deref(),
+            Some("hash")
+        );
+        assert_eq!(
+            transcript.thread_report("b").unwrap().status,
+            subagents::Status::Failed
+        );
+        assert_eq!(transcript.thread_output("b"), Some("result of agent-2"));
+        assert!(transcript.thread_report("w").is_none());
+        assert_eq!(transcript.usage().output, 32);
     }
 
     #[test]

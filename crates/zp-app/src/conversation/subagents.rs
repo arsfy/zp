@@ -13,7 +13,7 @@ use gpui::{
 use zp_agent::AgentMessage;
 use zp_ai::{AssistantContent, AssistantMessage, Message, StopReason, ToolCall, ToolResultMessage};
 use zp_core::checkpoint::RecordedChange;
-use zp_core::subagents::{RunLog, Status as SubagentStatus, TOOL_NAME};
+use zp_core::subagents::{RunLog, SPAWN_AGENT_TOOL, Status as SubagentStatus, TOOL_NAME};
 
 use super::ConversationView;
 use super::disclosure::collapsible;
@@ -111,6 +111,8 @@ impl ConversationView {
         let (label, color) = match (status, report) {
             _ if self.has_approval(&call.id) => ("awaiting approval", colors.warning),
             _ if self.is_reviewing(&call.id) => ("reviewing…", colors.accent),
+            (_, Some(SubagentStatus::Running)) => ("running…", colors.accent),
+            (_, Some(SubagentStatus::Failed)) => ("failed", colors.error),
             (_, Some(SubagentStatus::Queued)) => ("queued", colors.text_muted),
             (_, Some(SubagentStatus::Truncated)) => ("truncated", colors.warning),
             (_, Some(SubagentStatus::Cancelled)) => ("cancelled", colors.text_muted),
@@ -138,7 +140,7 @@ impl ConversationView {
             .map(|message| {
                 message
                     .tool_calls()
-                    .filter(|call| call.name == TOOL_NAME)
+                    .filter(|call| is_card(&call.name))
                     .cloned()
                     .collect()
             })
@@ -690,7 +692,11 @@ impl ConversationView {
             .find(|call| call.id == call_id)?;
         let state = self.transcript.tool(call_id)?;
         let report = self.subagent_report(call_id)?;
-        let output = state.output.clone();
+        let output = self
+            .transcript
+            .thread_output(call_id)
+            .unwrap_or(&state.output)
+            .to_owned();
         Some(self.render_subagent_body(row, &call, &output, &report, cx))
     }
 
@@ -746,7 +752,12 @@ impl ConversationView {
                 true,
                 cx,
             ));
-        } else if !log.done && log.running.is_empty() {
+        } else if !log.done
+            && log.running.is_empty()
+            && self
+                .subagent_report(parent)
+                .is_some_and(|report| report.status.is_active())
+        {
             items.push(
                 div()
                     .text_size(px(12.))
@@ -1128,9 +1139,14 @@ fn run_tool_output(
         .into_any_element()
 }
 
+/// Only calls that start a task own a card. Later thread operations update it.
+pub(super) fn is_card(name: &str) -> bool {
+    matches!(name, TOOL_NAME | SPAWN_AGENT_TOOL)
+}
+
 /// Whether the transcript row's subagent calls are shown as a group (from the first).
 pub(super) fn first_subagent_block(message: &AssistantMessage) -> Option<usize> {
     message.content.iter().position(
-        |content| matches!(content, AssistantContent::ToolCall(call) if call.name == TOOL_NAME),
+        |content| matches!(content, AssistantContent::ToolCall(call) if is_card(&call.name)),
     )
 }

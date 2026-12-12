@@ -155,6 +155,16 @@ struct Live {
 }
 
 impl Live {
+    fn new(report: Report) -> Self {
+        Self {
+            report,
+            step_ids: Vec::new(),
+            stream: String::new(),
+            thinking: false,
+            sent: None,
+        }
+    }
+
     /// Folds a child event in; returns whether to report progress now.
     fn apply(&mut self, event: &AgentEvent) -> Option<bool> {
         use zp_ai::AssistantMessageEvent as E;
@@ -271,6 +281,22 @@ fn working_text(writes: bool) -> &'static str {
 }
 
 impl Report {
+    fn queued(task: &Task) -> Self {
+        Self {
+            profile: task.profile.clone(),
+            model: task.runner.label(),
+            status: Status::Queued,
+            elapsed_ms: 0,
+            model_requests: 0,
+            usage: UsageTotals::default(),
+            steps: Vec::new(),
+            step_count: 0,
+            activity: None,
+            transcript: None,
+            writes: task.writes,
+        }
+    }
+
     pub fn from_details(details: &Value) -> Option<Self> {
         serde_json::from_value(details.get(TOOL_NAME)?.clone()).ok()
     }
@@ -497,19 +523,7 @@ impl SubagentTool {
             run_id,
             id: &ctx.tool_call_id,
         };
-        let mut report = Report {
-            profile: task.profile.clone(),
-            model: task.runner.label(),
-            status: Status::Queued,
-            elapsed_ms: 0,
-            model_requests: 0,
-            usage: UsageTotals::default(),
-            steps: Vec::new(),
-            step_count: 0,
-            activity: None,
-            transcript: None,
-            writes: task.writes,
-        };
+        let mut report = Report::queued(&task);
         // Wait for a slot; the timeout only starts once the task runs.
         let _slot = match self.slots.try_acquire() {
             Ok(slot) => slot,
@@ -531,13 +545,7 @@ impl SubagentTool {
         };
         report.status = Status::Running;
         ctx.update(AgentToolResult::text(working_text(task.writes)).with_details(report.details()));
-        let live = Arc::new(Mutex::new(Live {
-            report: report.clone(),
-            step_ids: Vec::new(),
-            stream: String::new(),
-            thinking: false,
-            sent: None,
-        }));
+        let live = Arc::new(Mutex::new(Live::new(report.clone())));
         let updates = ctx.clone();
         let progress = live.clone();
         let recorder = self.runs.start(&ctx.tool_call_id);
