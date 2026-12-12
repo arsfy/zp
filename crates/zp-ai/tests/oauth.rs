@@ -106,6 +106,7 @@ fn setup(
             Vec::<String>::new(),
             vec![model.clone()],
         )
+        .with_api_endpoint(model.api, model.base_url.clone())
         .with_oauth(flow.clone()),
     ));
     (models, store, flow)
@@ -219,6 +220,57 @@ async fn a_failed_refresh_asks_to_sign_in_again() {
 }
 
 const RESPONSES_SSE: &str = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\"}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hi\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n";
+
+#[tokio::test]
+async fn codex_lists_visible_models_for_the_signed_in_account() {
+    let provider = "openai-codex";
+    let builtin = Models::builtin().provider(provider).unwrap();
+    assert!(builtin.api_endpoint().is_some());
+    let (url, recorded) = serve(vec![Reply::json(&json!({"models": [
+        {"slug": "gpt-new", "visibility": "list", "display_name": "New",
+         "context_window": 500000, "input_modalities": ["text", "image"],
+         "supported_reasoning_levels": [{"effort": "high"}]},
+        {"slug": "gpt-new", "visibility": "list"},
+        {"slug": "internal", "visibility": "hide"},
+        {"slug": "  "}
+    ]}))])
+    .await;
+    let base = model("openai-codex-responses", provider, &url);
+    let (models, store, _) = setup(&base, "");
+    let claims = json!({"https://api.openai.com/auth": {"chatgpt_account_id": "acc-9"}});
+    let token = format!(
+        "h.{}.s",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    store.set_credential(
+        provider,
+        Credential::OAuth(OAuthCredential::new(token.clone(), "r", 3600.0, 0)),
+    );
+    let list = models
+        .fetch_upstream(provider, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(list.models.len(), 1);
+    models.set_upstream(provider, Some(list));
+    let new = models.model(provider, "gpt-new").unwrap();
+    assert_eq!(new.api, base.api);
+    assert_eq!(new.name, "New");
+    assert_eq!(new.context_window, 500000);
+    assert_eq!(new.input.len(), 2);
+    assert!(new.reasoning);
+    assert!(models.model(provider, &base.id).is_none());
+    let request = recorded.lock().unwrap()[0].clone();
+    assert!(
+        request
+            .request_line
+            .starts_with("GET /codex/models?client_version=")
+    );
+    assert_eq!(
+        request.header("authorization"),
+        Some(format!("Bearer {token}").as_str())
+    );
+    assert_eq!(request.header("chatgpt-account-id"), Some("acc-9"));
+}
 
 #[tokio::test]
 async fn codex_requests_carry_the_account() {

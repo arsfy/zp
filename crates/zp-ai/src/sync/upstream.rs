@@ -128,7 +128,8 @@ pub async fn list_upstream_models(
         Api::OpenAiCompletions | Api::OpenAiResponses => {
             list_openai(base_url, api_key, cancel).await?
         }
-        Api::OpenAiCodexResponses | Api::Faux => return Err(SyncError::Unsupported),
+        Api::OpenAiCodexResponses => list_codex(base_url, api_key, cancel).await?,
+        Api::Faux => return Err(SyncError::Unsupported),
     };
     let mut seen = HashSet::new();
     Ok(models
@@ -175,6 +176,57 @@ async fn list_anthropic(
         }
     }
     Ok(models)
+}
+
+async fn list_codex(
+    base_url: &str,
+    api_key: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<Vec<UpstreamModel>, SyncError> {
+    // The backend gates models on the Codex client version, independent of zp's version.
+    const CLIENT_VERSION: &str = "0.177.3";
+    let token = api_key
+        .filter(|key| !key.is_empty())
+        .ok_or(SyncError::NoCredentials)?;
+    let bearer = format!("Bearer {token}");
+    let account = crate::oauth::codex_account_id(token);
+    let mut headers = vec![
+        ("authorization", bearer.as_str()),
+        ("originator", crate::oauth::CODEX_ORIGINATOR),
+    ];
+    if let Some(account) = account.as_deref() {
+        headers.push(("chatgpt-account-id", account));
+    }
+    let base = base_url.strip_suffix("/codex").unwrap_or(base_url);
+    let url = format!("{base}/codex/models?client_version={CLIENT_VERSION}");
+    let response = http::get(&url, http::header_map(headers), MAX_RETRIES, cancel).await?;
+    let body = http::read_json(response, cancel).await?;
+    let entries = body
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SyncError::Failed("missing Codex model list".into()))?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            if entry
+                .get("visibility")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != "list")
+            {
+                return None;
+            }
+            let mut model = UpstreamModel::new(string(entry.get("slug"))?);
+            model.name = string(entry.get("display_name"));
+            model.context_window = count(entry.get("context_window"));
+            model.max_tokens = count(entry.get("max_output_tokens"));
+            model.input = input_modalities(strings(entry.get("input_modalities")));
+            model.reasoning = entry
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .map(|levels| !levels.is_empty());
+            Some(model)
+        })
+        .collect())
 }
 
 async fn list_openai(
@@ -249,13 +301,7 @@ fn parse_openai_entry(entry: &Value) -> Option<UpstreamModel> {
 
     let input = strings(architecture.and_then(|a| a.get("input_modalities")))
         .or_else(|| strings(field("input_modalities")));
-    model.input = input.map(|input| {
-        let mut modalities = vec![InputModality::Text];
-        if input.iter().any(|m| m == "image") {
-            modalities.push(InputModality::Image);
-        }
-        modalities
-    });
+    model.input = input_modalities(input);
     model.text_output = strings(architecture.and_then(|a| a.get("output_modalities")))
         .map(|output| output.iter().any(|m| m == "text"));
 
@@ -286,6 +332,16 @@ fn parse_openai_entry(entry: &Value) -> Option<UpstreamModel> {
         }
     }
     Some(model)
+}
+
+fn input_modalities(input: Option<Vec<String>>) -> Option<Vec<InputModality>> {
+    input.map(|input| {
+        let mut modalities = vec![InputModality::Text];
+        if input.iter().any(|m| m == "image") {
+            modalities.push(InputModality::Image);
+        }
+        modalities
+    })
 }
 
 fn entry_id(entry: &Value) -> Option<String> {

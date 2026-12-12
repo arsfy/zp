@@ -147,6 +147,18 @@ async fn main() -> Result<()> {
             login(&models, data_dir.as_deref(), &provider).await?;
             if let Some(cache) = &cache {
                 cache.clear_upstream(&models, &provider)?;
+                if provider == "openai-codex" {
+                    let options = SyncOptions {
+                        models_dev: false,
+                        providers: vec![provider],
+                        ..SyncOptions::default()
+                    };
+                    for (_, outcome) in cache.sync(&models, &options).await.upstream {
+                        if let SyncOutcome::Failed(error) = outcome {
+                            eprintln!("warning: could not refresh Codex models: {error}");
+                        }
+                    }
+                }
             }
             Ok(())
         }
