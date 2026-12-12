@@ -12,7 +12,9 @@ use gpui::{
     LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, Size,
     Style, TextAlign, WhiteSpace, Window, fill, px,
 };
-use gpui_elements::editable_text::{CaretPosition, ShapedText, TextSelectionKind};
+#[cfg(any(test, feature = "visual-tests"))]
+use gpui_elements::editable_text::CaretPosition;
+use gpui_elements::editable_text::{ShapedText, TextSelectionKind};
 
 use crate::theme::ActiveTheme;
 use crate::ui::openable_url;
