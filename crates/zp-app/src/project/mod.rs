@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, Focusable,
-    FontWeight, IntoElement, Pixels, Point, Render, Subscription, Window, anchored, deferred, div,
-    prelude::*, px, svg,
+    FontWeight, IntoElement, Pixels, Point, Render, Rgba, SharedString, Subscription, Window,
+    anchored, deferred, div, prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use zp_core::app_state::PanelLayout;
@@ -43,6 +43,15 @@ const RIGHT_PANEL_WIDTH: (f32, f32) = (220.0, 640.0);
 const CENTER_MIN_WIDTH: f32 = 320.0;
 /// Width of the invisible grab area centered on a panel's border.
 const RESIZE_HANDLE_WIDTH: f32 = 8.0;
+
+const ICON_STATUS_ALERT: &[u8] = include_bytes!("../../../../assets/icons/circle-alert.svg");
+const ICON_STATUS_ACTIVITY: &[u8] = include_bytes!("../../../../assets/icons/activity.svg");
+const ICON_STATUS_TOKENS: &[u8] = include_bytes!("../../../../assets/icons/zap.svg");
+const ICON_STATUS_CACHE: &[u8] = include_bytes!("../../../../assets/icons/database.svg");
+const ICON_STATUS_TTFT: &[u8] = include_bytes!("../../../../assets/icons/clock.svg");
+const ICON_STATUS_SPEED: &[u8] = include_bytes!("../../../../assets/icons/gauge.svg");
+const ICON_STATUS_COST: &[u8] = include_bytes!("../../../../assets/icons/circle-dollar-sign.svg");
+const ICON_STATUS_CONTEXT: &[u8] = include_bytes!("../../../../assets/icons/chart-pie.svg");
 
 /// Which panel a resize drag moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -945,17 +954,32 @@ impl ProjectWindow {
             .filter(|tab| tab.conversation.read(cx).needs_attention())
             .count();
         let restricted = self.is_restricted(cx);
-        let mut right = Vec::new();
+        let mut right: Vec<AnyElement> = Vec::new();
+        let item = |icon: &'static [u8], label: String, color: Rgba| -> AnyElement {
+            status_bar_item(icon, label, color).into_any_element()
+        };
         if waiting > 0 {
-            right.push(format!(
-                "{waiting} tab{} awaiting approval",
-                if waiting == 1 { "" } else { "s" }
+            right.push(item(
+                ICON_STATUS_ALERT,
+                format!(
+                    "{waiting} tab{} awaiting approval",
+                    if waiting == 1 { "" } else { "s" }
+                ),
+                colors.warning,
             ));
         }
         if running_tabs > 1 {
-            right.push(format!("{running_tabs} tabs running"));
+            right.push(item(
+                ICON_STATUS_ACTIVITY,
+                format!("{running_tabs} tabs running"),
+                colors.status_bar_active_icon,
+            ));
         } else if status.as_ref().is_some_and(|s| s.running) {
-            right.push("running".to_owned());
+            right.push(item(
+                ICON_STATUS_ACTIVITY,
+                "running".to_owned(),
+                colors.status_bar_active_icon,
+            ));
         }
         // The model and reasoning level are shown under the composer.
         if let Some((status, model)) = status
@@ -965,12 +989,17 @@ impl ProjectWindow {
             let usage = &status.usage;
             let estimate = if status.output_estimated { "~" } else { "" };
             let input = usage.input + usage.cache_read + usage.cache_write;
-            right.push(format!(
-                "{estimate}{} tokens",
-                format_tokens(input + usage.output)
+            right.push(item(
+                ICON_STATUS_TOKENS,
+                format!("{estimate}{} tokens", format_tokens(input + usage.output)),
+                colors.text_muted,
             ));
             if let Some(rate) = status.cache_read_rate {
-                right.push(format!("cache {:.1}%", rate * 100.0));
+                right.push(item(
+                    ICON_STATUS_CACHE,
+                    format!("cache {:.1}%", rate * 100.0),
+                    colors.text_muted,
+                ));
             }
             if let Some(ttft) = status.ttft {
                 let latency = if ttft.as_secs() == 0 {
@@ -978,22 +1007,38 @@ impl ProjectWindow {
                 } else {
                     format!("{:.2}s", ttft.as_secs_f64())
                 };
-                right.push(format!("TTFT {latency}"));
+                right.push(item(
+                    ICON_STATUS_TTFT,
+                    format!("TTFT {latency}"),
+                    colors.text_muted,
+                ));
             }
             if let Some(speed) = status.tokens_per_second {
-                right.push(format!("{estimate}{speed:.0} tok/s"));
+                right.push(item(
+                    ICON_STATUS_SPEED,
+                    format!("{estimate}{speed:.0} tok/s"),
+                    colors.text_muted,
+                ));
             }
-            right.push(format!("{estimate}${:.4}", usage.cost));
+            right.push(item(
+                ICON_STATUS_COST,
+                format!("{estimate}${:.4}", usage.cost),
+                colors.text_muted,
+            ));
             if model.context_window > 0 {
                 let context_tokens = |tokens| match tokens {
                     1_000..1_000_000 => format!("{:.0}k", tokens as f64 / 1_000.0),
                     _ => format_tokens(tokens),
                 };
-                right.push(format!(
-                    "{}/{} ({:.1}%)",
-                    context_tokens(usage.last_context_tokens),
-                    context_tokens(model.context_window),
-                    usage.last_context_tokens as f64 * 100.0 / model.context_window as f64
+                right.push(item(
+                    ICON_STATUS_CONTEXT,
+                    format!(
+                        "{}/{} ({:.1}%)",
+                        context_tokens(usage.last_context_tokens),
+                        context_tokens(model.context_window),
+                        usage.last_context_tokens as f64 * 100.0 / model.context_window as f64
+                    ),
+                    colors.text_muted,
                 ));
             }
         }
@@ -1085,7 +1130,15 @@ impl ProjectWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().min_w_0().truncate().child(right.join("  ·  ")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .children(right),
+                    )
                     // Without a custom title row, its controls live here.
                     .when(!CUSTOM_TITLE_BAR, |this| {
                         this.child(crate::ui::status_bar_controls(cx))
@@ -1161,6 +1214,21 @@ impl ProjectWindow {
 }
 
 use crate::ui::format_tokens;
+
+fn status_bar_item(
+    icon: &'static [u8],
+    label: impl Into<SharedString>,
+    color: Rgba,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .text_color(color)
+        .child(svg().data(icon).size(px(13.)).text_color(color))
+        .child(label.into())
+}
 
 /// The session manager of the data directory, if any.
 fn session_manager(cx: &App) -> Option<SessionManager> {
