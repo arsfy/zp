@@ -156,7 +156,7 @@ pub(super) async fn review_tool_call(
     tool: &str,
     args: &Value,
 ) -> anyhow::Result<Verdict> {
-    if tool != "bash" {
+    if !matches!(tool, "bash" | "exec_command") {
         return Ok(Verdict::ask("Jev only reviews shell commands"));
     }
     let settings = &policy.review_jev;

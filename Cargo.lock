@@ -8786,6 +8786,7 @@ dependencies = [
 name = "zp-tools"
 version = "0.1.1"
 dependencies = [
+ "alacritty_terminal",
  "anyhow",
  "base64 0.23.1",
  "dirs 7.0.0",

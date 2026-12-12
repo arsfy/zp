@@ -7,7 +7,23 @@ use serde_json::Value;
 pub fn describe_call(tool: &str, args: &Value, max_chars: usize) -> String {
     let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default();
     let summary = match tool {
-        "bash" => format!("$ {}", field("command")),
+        "bash" | "exec_command" => format!("$ {}", field("command")),
+        "write_stdin" => {
+            let id = args
+                .get("session_id")
+                .and_then(Value::as_u64)
+                .map_or_else(|| "?".to_owned(), |id| id.to_string());
+            if args.get("kill").and_then(Value::as_bool).unwrap_or(false) {
+                format!("session #{id} (kill)")
+            } else {
+                let chars = field("chars");
+                if chars.is_empty() {
+                    format!("session #{id} (poll)")
+                } else {
+                    format!("session #{id} <- {}", chars.escape_default())
+                }
+            }
+        }
         "read" => {
             let mut text = field("path").to_owned();
             if let Some(offset) = args.get("offset").and_then(Value::as_i64) {
@@ -132,6 +148,26 @@ mod tests {
         assert_eq!(
             describe_call("bash", &json!({"command": "abcdef"}), 4),
             "$ ab…"
+        );
+        assert_eq!(
+            describe_call("exec_command", &json!({"command": "cargo test"}), 80),
+            "$ cargo test"
+        );
+        assert_eq!(
+            describe_call(
+                "write_stdin",
+                &json!({"session_id": 3, "chars": "hi\n"}),
+                80
+            ),
+            "session #3 <- hi\\n"
+        );
+        assert_eq!(
+            describe_call("write_stdin", &json!({"session_id": 3}), 80),
+            "session #3 (poll)"
+        );
+        assert_eq!(
+            describe_call("write_stdin", &json!({"session_id": 3, "kill": true}), 80),
+            "session #3 (kill)"
         );
     }
 }

@@ -169,6 +169,199 @@ pub fn truncate_tail(content: &str, max_lines: usize, max_bytes: usize) -> Trunc
     Truncated { content, info }
 }
 
+/// Keeps the first ~40% and last ~60% of `content` (by lines and bytes), replacing the
+/// dropped middle with an omission notice. Respects `max_bytes` and UTF-8 boundaries.
+pub fn truncate_head_tail(content: &str, max_lines: usize, max_bytes: usize) -> Truncated {
+    let lines = split_lines(content);
+    if lines.len() <= max_lines && content.len() <= max_bytes {
+        return untouched(content, lines.len());
+    }
+
+    let total_lines = lines.len();
+    let total_bytes = content.len();
+    let mut info = TruncationInfo {
+        truncated: true,
+        total_lines,
+        total_bytes,
+        ..TruncationInfo::default()
+    };
+
+    if max_lines == 0 || max_bytes == 0 {
+        info.truncated_by = Some(if max_bytes == 0 {
+            TruncatedBy::Bytes
+        } else {
+            TruncatedBy::Lines
+        });
+        return Truncated {
+            content: String::new(),
+            info,
+        };
+    }
+
+    // Reserve room for the middle omission notice: `\n... [omitted N lines, M bytes] ...\n`.
+    // Because `omitted_lines <= total_lines` and `omitted_bytes <= total_bytes`, the final
+    // notice is guaranteed to be no longer than `notice_reserve`.
+    let notice_reserve =
+        format!("\n... [omitted {total_lines} lines, {total_bytes} bytes] ...\n").len();
+
+    if max_bytes <= notice_reserve + 2 {
+        let kept = head_bytes(content, max_bytes);
+        info.truncated_by = Some(TruncatedBy::Bytes);
+        info.output_lines = usize::from(!kept.is_empty());
+        info.output_bytes = kept.len();
+        return Truncated {
+            content: kept.to_owned(),
+            info,
+        };
+    }
+
+    let content_byte_budget = max_bytes - notice_reserve;
+    let head_byte_budget = (content_byte_budget * 40) / 100;
+    let tail_byte_budget = content_byte_budget - head_byte_budget;
+
+    let head_line_budget = if max_lines >= 2 {
+        ((max_lines * 40) / 100).clamp(1, max_lines - 1)
+    } else {
+        0
+    };
+    let tail_line_budget = max_lines - head_line_budget;
+
+    // Collect whole lines from the head.
+    let mut head_count = 0usize;
+    let mut head_used_bytes = 0usize;
+    let mut byte_limited = false;
+    for (i, line) in lines.iter().enumerate().take(head_line_budget) {
+        let size = line.len() + usize::from(i > 0);
+        if head_used_bytes + size > head_byte_budget {
+            byte_limited = true;
+            break;
+        }
+        head_count += 1;
+        head_used_bytes += size;
+    }
+
+    // Collect whole lines from the tail (strictly after the head lines).
+    let mut tail_kept: Vec<&str> = Vec::new();
+    let mut tail_used_bytes = 0usize;
+    for line in lines[head_count..].iter().rev() {
+        if tail_kept.len() >= tail_line_budget {
+            break;
+        }
+        let size = line.len() + usize::from(!tail_kept.is_empty());
+        if tail_used_bytes + size > tail_byte_budget {
+            byte_limited = true;
+            break;
+        }
+        tail_kept.push(line);
+        tail_used_bytes += size;
+    }
+    tail_kept.reverse();
+
+    // Multi-line whole-line head + tail with an omitted middle.
+    if head_count > 0 && !tail_kept.is_empty() && head_count + tail_kept.len() < total_lines {
+        let head_str = lines[..head_count].join("\n");
+        let tail_str = tail_kept.join("\n");
+        let omitted_lines = total_lines - head_count - tail_kept.len();
+        let omitted_bytes = total_bytes.saturating_sub(head_str.len() + tail_str.len());
+        let notice = format!("\n... [omitted {omitted_lines} lines, {omitted_bytes} bytes] ...\n");
+        let out = format!("{head_str}{notice}{tail_str}");
+        info.truncated_by = Some(if byte_limited || total_lines <= max_lines {
+            TruncatedBy::Bytes
+        } else {
+            TruncatedBy::Lines
+        });
+        info.output_lines = head_count + tail_kept.len();
+        info.output_bytes = out.len();
+        return Truncated { content: out, info };
+    }
+
+    // `max_lines == 1` with multiple lines where the final line fits.
+    if head_line_budget == 0 && !tail_kept.is_empty() && tail_kept.len() < total_lines {
+        let tail_str = tail_kept.join("\n");
+        let omitted_lines = total_lines - tail_kept.len();
+        let omitted_bytes = total_bytes.saturating_sub(tail_str.len());
+        let notice = format!("... [omitted {omitted_lines} lines, {omitted_bytes} bytes] ...\n");
+        let out = format!("{notice}{tail_str}");
+        info.truncated_by = Some(if byte_limited || total_lines <= max_lines {
+            TruncatedBy::Bytes
+        } else {
+            TruncatedBy::Lines
+        });
+        info.output_lines = tail_kept.len();
+        info.output_bytes = out.len();
+        return Truncated { content: out, info };
+    }
+
+    // One side kept whole lines while the other side's outermost line exceeded its byte budget.
+    if head_count > 0 && tail_kept.is_empty() && head_count < total_lines {
+        let head_str = lines[..head_count].join("\n");
+        let tail_part = tail_bytes(lines[total_lines - 1], tail_byte_budget);
+        let omitted_lines = total_lines - head_count - usize::from(!tail_part.is_empty());
+        let omitted_bytes = total_bytes.saturating_sub(head_str.len() + tail_part.len());
+        let notice = format!("\n... [omitted {omitted_lines} lines, {omitted_bytes} bytes] ...\n");
+        let out = format!("{head_str}{notice}{tail_part}");
+        info.truncated_by = Some(TruncatedBy::Bytes);
+        info.output_lines = head_count + usize::from(!tail_part.is_empty());
+        info.output_bytes = out.len();
+        return Truncated { content: out, info };
+    }
+    if head_count == 0 && !tail_kept.is_empty() && tail_kept.len() < total_lines {
+        let head_part = head_bytes(lines[0], head_byte_budget);
+        let tail_str = tail_kept.join("\n");
+        let omitted_lines = total_lines - tail_kept.len() - usize::from(!head_part.is_empty());
+        let omitted_bytes = total_bytes.saturating_sub(head_part.len() + tail_str.len());
+        let notice = format!("\n... [omitted {omitted_lines} lines, {omitted_bytes} bytes] ...\n");
+        let out = format!("{head_part}{notice}{tail_str}");
+        info.truncated_by = Some(TruncatedBy::Bytes);
+        info.output_lines = tail_kept.len() + usize::from(!head_part.is_empty());
+        info.output_bytes = out.len();
+        return Truncated { content: out, info };
+    }
+
+    // Byte-level head + tail slicing (e.g. a single huge line or lines individually larger than
+    // the byte budget).
+    let byte_notice_reserve = format!("\n... [omitted {total_bytes} bytes] ...\n").len();
+    let avail = max_bytes.saturating_sub(byte_notice_reserve);
+    if avail < 2 {
+        let kept = head_bytes(content, max_bytes);
+        info.truncated_by = Some(TruncatedBy::Bytes);
+        info.output_lines = usize::from(!kept.is_empty());
+        info.output_bytes = kept.len();
+        return Truncated {
+            content: kept.to_owned(),
+            info,
+        };
+    }
+
+    let slice_budget = avail.min(total_bytes.saturating_sub(1));
+    let head_slice_budget = ((slice_budget * 40) / 100).max(1);
+    let tail_slice_budget = slice_budget.saturating_sub(head_slice_budget);
+    let head_part = head_bytes(content, head_slice_budget);
+    let remaining = &content[head_part.len()..];
+    let tail_part = tail_bytes(remaining, tail_slice_budget);
+    let omitted_bytes = total_bytes.saturating_sub(head_part.len() + tail_part.len());
+    let notice = format!("\n... [omitted {omitted_bytes} bytes] ...\n");
+    let out = format!("{head_part}{notice}{tail_part}");
+
+    info.truncated_by = Some(TruncatedBy::Bytes);
+    info.output_lines = if total_lines <= 1 {
+        usize::from(!out.is_empty())
+    } else {
+        (split_lines(head_part).len() + split_lines(tail_part).len()).clamp(1, total_lines)
+    };
+    info.output_bytes = out.len();
+    Truncated { content: out, info }
+}
+
+/// The longest prefix of `text` within `max_bytes`, on a character boundary.
+fn head_bytes(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The longest suffix of `text` within `max_bytes`, on a character boundary.
 fn tail_bytes(text: &str, max_bytes: usize) -> &str {
     let mut start = text.len().saturating_sub(max_bytes);
@@ -240,5 +433,98 @@ mod tests {
         assert_eq!(format_size(512), "512B");
         assert_eq!(format_size(1536), "1.5KB");
         assert_eq!(format_size(3 * 1024 * 1024), "3.0MB");
+    }
+
+    #[test]
+    fn head_tail_small_input_untouched() {
+        let text = "line 1\nline 2\nline 3\n";
+        let cut = truncate_head_tail(text, 10, 1000);
+        assert!(!cut.info.truncated);
+        assert_eq!(cut.info.truncated_by, None);
+        assert_eq!(cut.content, text);
+        assert_eq!(cut.info.total_lines, 3);
+        assert_eq!(cut.info.output_lines, 3);
+        assert_eq!(cut.info.total_bytes, text.len());
+        assert_eq!(cut.info.output_bytes, text.len());
+    }
+
+    #[test]
+    fn head_tail_line_limited_keeps_40_60_split() {
+        let lines: Vec<String> = (1..=100).map(|i| format!("line {i}")).collect();
+        let text = lines.join("\n");
+        let cut = truncate_head_tail(&text, 10, 50_000);
+        assert!(cut.info.truncated);
+        assert_eq!(cut.info.truncated_by, Some(TruncatedBy::Lines));
+        assert_eq!(cut.info.total_lines, 100);
+        assert_eq!(cut.info.output_lines, 10);
+        assert_eq!(cut.info.output_bytes, cut.content.len());
+        // 40% head = 4 lines (1..=4), 60% tail = 6 lines (95..=100)
+        assert!(cut.content.starts_with("line 1\nline 2\nline 3\nline 4\n"));
+        assert!(cut.content.contains("omitted 90 lines"));
+        assert!(
+            cut.content
+                .ends_with("\nline 95\nline 96\nline 97\nline 98\nline 99\nline 100")
+        );
+        assert!(!cut.content.contains("line 50"));
+    }
+
+    #[test]
+    fn head_tail_byte_limited_respects_max_bytes() {
+        let lines: Vec<String> = (1..=50)
+            .map(|i| format!("line-{i:02}-{}", "x".repeat(80)))
+            .collect();
+        let text = lines.join("\n");
+        let max_bytes = 900;
+        let cut = truncate_head_tail(&text, 2000, max_bytes);
+        assert!(cut.info.truncated);
+        assert_eq!(cut.info.truncated_by, Some(TruncatedBy::Bytes));
+        assert!(cut.content.len() <= max_bytes, "len={}", cut.content.len());
+        assert_eq!(cut.info.output_bytes, cut.content.len());
+        assert!(cut.content.starts_with("line-01-"));
+        assert!(cut.content.contains("omitted "));
+        assert!(cut.content.contains("line-50-"));
+        assert!(!cut.content.contains("line-25-"));
+    }
+
+    #[test]
+    fn head_tail_single_huge_line() {
+        let text = format!("START-{}-END", "a".repeat(2000));
+        let max_bytes = 150;
+        let cut = truncate_head_tail(&text, 100, max_bytes);
+        assert!(cut.info.truncated);
+        assert_eq!(cut.info.truncated_by, Some(TruncatedBy::Bytes));
+        assert!(cut.content.len() <= max_bytes, "len={}", cut.content.len());
+        assert_eq!(cut.info.total_lines, 1);
+        assert_eq!(cut.info.output_lines, 1);
+        assert_eq!(cut.info.output_bytes, cut.content.len());
+        assert!(cut.content.starts_with("START-"));
+        assert!(cut.content.contains("omitted "));
+        assert!(cut.content.ends_with("-END"));
+    }
+
+    #[test]
+    fn head_tail_multibyte_utf8_never_splits_char() {
+        // 3-byte CJK and 4-byte emoji characters across single and multiple lines.
+        let single = format!("🚀{}", "日本語".repeat(200));
+        for max_bytes in [0, 1, 2, 3, 4, 10, 50, 100, 150, 200] {
+            let cut = truncate_head_tail(&single, 100, max_bytes);
+            assert!(cut.info.truncated);
+            assert!(cut.content.len() <= max_bytes);
+            assert_eq!(cut.info.output_bytes, cut.content.len());
+            assert!(std::str::from_utf8(cut.content.as_bytes()).is_ok());
+        }
+
+        let cut = truncate_head_tail(&single, 100, 160);
+        assert!(cut.content.starts_with('🚀'));
+        assert!(cut.content.ends_with("日本語"));
+        assert!(cut.content.contains("omitted "));
+
+        // Multi-line with one huge UTF-8 head line and short tail lines.
+        let mixed = format!("{}\nshort-a\nshort-b", "é".repeat(500));
+        let cut = truncate_head_tail(&mixed, 100, 200);
+        assert!(cut.info.truncated);
+        assert!(cut.content.len() <= 200);
+        assert!(cut.content.starts_with('é'));
+        assert!(cut.content.ends_with("short-a\nshort-b"));
     }
 }

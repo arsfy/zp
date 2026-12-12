@@ -1103,3 +1103,145 @@ async fn the_approver_is_told_while_a_review_runs() {
         [(call_id.clone(), true), (call_id, false)]
     );
 }
+
+#[tokio::test]
+async fn exec_command_checks_commands_and_workdir_scope() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_root = outside.path().canonicalize().unwrap();
+
+    let faux = FauxProvider::default();
+    // Read-only command inside project runs automatically in Ask mode.
+    faux.push(call("exec_command", json!({"command": "echo safe-pty"})));
+    // Out-of-project workdir asks even for a read-only command.
+    faux.push(call(
+        "exec_command",
+        json!({"command": "echo out", "workdir": outside_root.to_str().unwrap()}),
+    ));
+    // Non-read-only command asks with `command` set and offers a Command session grant.
+    faux.push(call("exec_command", json!({"command": "printf one"})));
+    faux.push(call("exec_command", json!({"command": "printf two"})));
+    faux.push(FauxResponse::text("done"));
+
+    let approver = Arc::new(Scripted::default());
+    approver.answers.lock().unwrap().extend([
+        Decision::Deny(Some("outside workspace".into())),
+        Decision::AllowForSession,
+    ]);
+    let coding = session(&faux, &root, PermissionMode::Ask, approver.clone());
+    let added = coding.prompt("run pty commands").await.unwrap();
+    let out = results(&added);
+    assert_eq!(out.len(), 4);
+    assert!(!out[0].0 && out[0].1.contains("safe-pty"), "{:?}", out[0]);
+    assert!(
+        out[1].0 && out[1].1.contains("outside workspace"),
+        "{:?}",
+        out[1]
+    );
+    assert!(!out[2].0 && out[2].1.contains("one"), "{:?}", out[2]);
+    assert!(!out[3].0 && out[3].1.contains("two"), "{:?}", out[3]);
+
+    let requests = approver.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].tool_name, "exec_command");
+    assert_eq!(requests[0].kind, zp_core::permissions::ToolKind::Execute);
+    assert_eq!(requests[0].command.as_deref(), Some("echo out"));
+    assert_eq!(
+        requests[0].reasons,
+        [AskReason::OutsideProject(vec![outside_root.clone()])]
+    );
+    assert_eq!(requests[0].grants, [SessionGrant::Directory(outside_root)]);
+
+    assert_eq!(requests[1].tool_name, "exec_command");
+    assert_eq!(requests[1].command.as_deref(), Some("printf one"));
+    assert_eq!(requests[1].summary, "$ printf one");
+    assert_eq!(requests[1].grants, [SessionGrant::Command("printf".into())]);
+}
+
+#[tokio::test]
+async fn write_stdin_permissions_for_input_poll_and_kill() {
+    use zp_core::permissions::{Evaluation, Grants, ToolKind};
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let policy = PermissionPolicy {
+        mode: PermissionMode::Ask,
+        root: root.clone(),
+        ..PermissionPolicy::default()
+    };
+    let none = Grants::default();
+
+    assert_eq!(ToolKind::of("exec_command"), ToolKind::Execute);
+    assert_eq!(ToolKind::of("write_stdin"), ToolKind::Execute);
+
+    // Polling (empty/omitted chars) and killing are allowed without asking.
+    assert_eq!(
+        policy.evaluate("write_stdin", &json!({"session_id": 1}), &none),
+        Evaluation::Allow
+    );
+    assert_eq!(
+        policy.evaluate(
+            "write_stdin",
+            &json!({"session_id": 1, "kill": true}),
+            &none
+        ),
+        Evaluation::Allow
+    );
+
+    // Sending input in Ask mode asks and offers a Tool("write_stdin") session grant.
+    assert_eq!(
+        policy.evaluate(
+            "write_stdin",
+            &json!({"session_id": 1, "chars": "hello\n"}),
+            &none
+        ),
+        Evaluation::Ask {
+            reasons: vec![AskReason::Mode(PermissionMode::Ask)],
+            grants: vec![SessionGrant::Tool("write_stdin".into())],
+        }
+    );
+
+    // Once granted for the session (or in FullAuto), sending input is allowed.
+    let mut granted = Grants::default();
+    granted.add(&SessionGrant::Tool("write_stdin".into()));
+    assert_eq!(
+        policy.evaluate(
+            "write_stdin",
+            &json!({"session_id": 1, "chars": "hello\n"}),
+            &granted
+        ),
+        Evaluation::Allow
+    );
+
+    let full_auto = PermissionPolicy {
+        mode: PermissionMode::FullAuto,
+        root: root.clone(),
+        ..PermissionPolicy::default()
+    };
+    assert_eq!(
+        full_auto.evaluate(
+            "write_stdin",
+            &json!({"session_id": 1, "chars": "hello\n"}),
+            &none
+        ),
+        Evaluation::Allow
+    );
+
+    // AutoReview sends write_stdin input to the review model.
+    let review = PermissionPolicy {
+        mode: PermissionMode::AutoReview,
+        root,
+        ..PermissionPolicy::default()
+    };
+    assert_eq!(
+        review.evaluate(
+            "write_stdin",
+            &json!({"session_id": 1, "chars": "hello\n"}),
+            &none
+        ),
+        Evaluation::Review {
+            grants: vec![SessionGrant::Tool("write_stdin".into())],
+        }
+    );
+}
