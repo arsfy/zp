@@ -26,6 +26,7 @@ pub mod providers;
 pub mod resources;
 pub mod restore;
 pub mod settings;
+pub mod shadow_snapshot;
 pub mod subagents;
 pub mod system_prompt;
 pub mod temp;

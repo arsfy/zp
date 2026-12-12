@@ -19,9 +19,10 @@ use zp_session::{COMPACTION_SUMMARY_TYPE, EntryData, Session, SessionEntry};
 use crate::changes::{ChangeLog, RestoreSource, restore_message_with_sources};
 use crate::checkpoint::{BlobStore, RecordedChange, store_tool_change};
 use crate::compaction::{self, CompactionSettings};
-use crate::permissions::{PermissionGate, PermissionPolicy};
+use crate::permissions::{PermissionGate, PermissionPolicy, ToolKind};
 use crate::plan::{self, SubmitPlan};
 use crate::resources::Resources;
+use crate::shadow_snapshot::ShadowTurnTracker;
 use crate::subagents::{self, RunLog, SubagentRuns, SubagentSettings, SubagentTool};
 use crate::system_prompt::{SystemPromptOptions, build_system_prompt, load_context_files};
 
@@ -40,6 +41,8 @@ pub struct CodingHooks {
     pub permissions: Option<Arc<PermissionGate>>,
     /// Resolves the model of a call (for auto-review).
     pub models: Models,
+    /// Captures workspace snapshots around shell/execution tool calls.
+    pub shadow: Option<Arc<ShadowTurnTracker>>,
     pub(crate) subagent: Option<Arc<SubagentTool>>,
     planning: bool,
     compaction: CompactionState,
@@ -98,19 +101,29 @@ impl AgentHooks for CodingHooks {
             {
                 return subagent.prepare(call, cancel).await;
             }
-            let Some(gate) = &self.permissions else {
-                return ToolCallDecision::Allow;
+            let decision = match &self.permissions {
+                Some(gate) => {
+                    let message = call.assistant_message;
+                    let model = self.models.model(&message.provider, &message.model);
+                    gate.check(
+                        call.tool_call,
+                        call.args,
+                        model.as_ref(),
+                        call.messages,
+                        cancel,
+                    )
+                    .await
+                }
+                None => ToolCallDecision::Allow,
             };
-            let message = call.assistant_message;
-            let model = self.models.model(&message.provider, &message.model);
-            gate.check(
-                call.tool_call,
-                call.args,
-                model.as_ref(),
-                call.messages,
-                cancel,
-            )
-            .await
+            if decision == ToolCallDecision::Allow
+                && !cancel.is_cancelled()
+                && ToolKind::of(&call.tool_call.name) == ToolKind::Execute
+                && let Some(shadow) = &self.shadow
+            {
+                shadow.capture_before(&call.tool_call.id).await;
+            }
+            decision
         })
     }
 
@@ -119,23 +132,38 @@ impl AgentHooks for CodingHooks {
         call: AfterToolCall<'a>,
         _cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<ToolResultOverride>> {
-        let details = call
-            .result
-            .details
-            .as_ref()
-            .and_then(|details| store_tool_change(&self.blobs, details));
         Box::pin(async move {
-            match details? {
-                Ok(details) => Some(ToolResultOverride {
-                    details: Some(details),
-                    ..ToolResultOverride::default()
-                }),
-                Err(error) => {
+            let mut details_override = match call
+                .result
+                .details
+                .as_ref()
+                .and_then(|details| store_tool_change(&self.blobs, details))
+            {
+                Some(Ok(details)) => Some(details),
+                Some(Err(error)) => {
                     // Keep the inline contents rather than losing the change.
                     tracing::warn!(%error, "could not store file snapshots");
                     None
                 }
+                None => None,
+            };
+
+            if let Some(shadow) = &self.shadow {
+                let changes = shadow.finish_after(&call.tool_call.id, &self.blobs).await;
+                if !changes.is_empty() {
+                    let encoded: Vec<serde_json::Value> =
+                        changes.iter().map(RecordedChange::to_details).collect();
+                    let base = details_override
+                        .take()
+                        .or_else(|| call.result.details.clone());
+                    details_override = Some(merge_changes_into_details(base, encoded));
+                }
             }
+
+            details_override.map(|details| ToolResultOverride {
+                details: Some(details),
+                ..ToolResultOverride::default()
+            })
         })
     }
 
@@ -324,6 +352,7 @@ pub struct CodingSession {
     system_prompt: Mutex<String>,
     prompt_inputs: Mutex<PromptInputs>,
     blobs: BlobStore,
+    shadow: Arc<ShadowTurnTracker>,
     permissions: Option<Arc<PermissionGate>>,
     asker: Option<Arc<dyn zp_tools::Asker>>,
     tool_inputs: Mutex<ToolInputs>,
@@ -456,6 +485,7 @@ impl CodingHooks {
         blobs: &BlobStore,
         permissions: Option<&Arc<PermissionGate>>,
         models: &Models,
+        shadow: Option<&Arc<ShadowTurnTracker>>,
         subagent: Option<&Arc<SubagentTool>>,
         planning: bool,
         compaction: &CompactionState,
@@ -464,10 +494,30 @@ impl CodingHooks {
             blobs: blobs.clone(),
             permissions: permissions.cloned(),
             models: models.clone(),
+            shadow: shadow.cloned(),
             subagent: subagent.cloned(),
             planning,
             compaction: compaction.clone(),
         })
+    }
+}
+
+/// Attaches `changes` to existing tool result `details`, preserving any object fields.
+fn merge_changes_into_details(
+    base: Option<serde_json::Value>,
+    changes: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    match base {
+        Some(serde_json::Value::Object(mut map)) => {
+            match map.get_mut("changes") {
+                Some(serde_json::Value::Array(existing)) => existing.extend(changes),
+                _ => {
+                    map.insert("changes".to_owned(), serde_json::Value::Array(changes));
+                }
+            }
+            serde_json::Value::Object(map)
+        }
+        _ => serde_json::json!({ "changes": changes }),
     }
 }
 
@@ -574,6 +624,7 @@ impl CodingSession {
             settings: compaction,
             models: models.clone(),
         };
+        let shadow = Arc::new(ShadowTurnTracker::new(&cwd));
         let mut agent_options = AgentOptions::with_models(models.clone(), model);
         agent_options.thinking_level = thinking;
         agent_options.system_prompt = Some(system_prompt.clone());
@@ -583,6 +634,7 @@ impl CodingSession {
             &blobs,
             permissions.as_ref(),
             &models,
+            Some(&shadow),
             subagent.as_ref(),
             false,
             &compaction,
@@ -623,6 +675,7 @@ impl CodingSession {
                 resources,
             }),
             blobs,
+            shadow,
             permissions,
             asker,
             tool_inputs: Mutex::new(ToolInputs {
@@ -659,6 +712,11 @@ impl CodingSession {
     /// Where file versions are kept.
     pub fn blobs(&self) -> &BlobStore {
         &self.blobs
+    }
+
+    /// Workspace shadow snapshot tracker for shell/execution tool calls and turns.
+    pub fn shadow_tracker(&self) -> &Arc<ShadowTurnTracker> {
+        &self.shadow
     }
 
     /// The file changes along the current branch.
@@ -834,6 +892,7 @@ impl CodingSession {
                 &self.blobs,
                 self.permissions.as_ref(),
                 &self.models,
+                Some(&self.shadow),
                 subagent,
                 inputs.planning,
                 &self.compaction,

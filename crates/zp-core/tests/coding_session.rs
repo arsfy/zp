@@ -631,3 +631,170 @@ async fn an_empty_answer_at_the_length_limit_with_a_full_window_compacts_and_ret
         coding.session().context().messages
     );
 }
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[tokio::test]
+async fn bash_file_mutations_are_captured_in_change_log_and_restored() {
+    let project = tempfile::tempdir().unwrap();
+    let cwd = zp_core::project::normalize_project_path(project.path()).unwrap();
+    git_in(&cwd, &["init", "-q"]);
+    git_in(&cwd, &["config", "user.name", "test"]);
+    git_in(&cwd, &["config", "user.email", "test@example.com"]);
+    git_in(&cwd, &["config", "commit.gpgsign", "false"]);
+    git_in(&cwd, &["config", "core.autocrlf", "false"]);
+
+    std::fs::write(cwd.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(cwd.join("existing.txt"), "original line\n").unwrap();
+    std::fs::write(cwd.join("remove_me.txt"), "will be removed\n").unwrap();
+    std::fs::write(cwd.join("staged.txt"), "base\n").unwrap();
+    git_in(&cwd, &["add", "."]);
+    git_in(&cwd, &["commit", "-q", "-m", "initial"]);
+
+    // Stage a user change in the real git index to ensure shadow snapshots never touch it.
+    std::fs::write(cwd.join("staged.txt"), "user staged\n").unwrap();
+    git_in(&cwd, &["add", "staged.txt"]);
+    let cached_before = git_in(&cwd, &["diff", "--cached"]);
+
+    let faux = FauxProvider::default();
+    faux.push(call(
+        "bash",
+        json!({
+            "command": "printf 'updated line\\n' > existing.txt && printf 'brand new\\n' > created.txt && rm remove_me.txt && printf 'ignored\\n' > scratch.log"
+        }),
+    ));
+    faux.push(FauxResponse::text("Updated files via bash."));
+
+    let blobs = BlobStore::in_memory();
+    let session = zp_session::Session::in_memory(&cwd);
+    let mut options = CodingSessionOptions::new(models(&faux), &cwd, session);
+    options.model = Some(faux.model());
+    options.blobs = Some(blobs.clone());
+    let coding = CodingSession::new(options).unwrap();
+
+    let added = coding
+        .prompt("Update the workspace files with bash")
+        .await
+        .unwrap();
+    let results: Vec<_> = added
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].is_error);
+
+    // Existing bash details (exitCode) are preserved alongside the shadow changes list.
+    let details = results[0].details.as_ref().unwrap();
+    assert_eq!(details.get("exitCode"), Some(&json!(0)));
+    let recorded = RecordedChange::all_from_details(details);
+    assert_eq!(recorded.len(), 3);
+
+    // The user's real staged diff is untouched.
+    assert_eq!(git_in(&cwd, &["diff", "--cached"]), cached_before);
+
+    // ChangeLog captures created, modified, and deleted files (and skips scratch.log).
+    let log = coding.change_log();
+    assert_eq!(log.groups.len(), 1);
+    let files = log.files(Scope::Session);
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().any(|f| f.path == cwd.join("existing.txt")));
+    assert!(files.iter().any(|f| f.path == cwd.join("created.txt")));
+    assert!(files.iter().any(|f| f.path == cwd.join("remove_me.txt")));
+    assert!(!files.iter().any(|f| f.path == cwd.join("scratch.log")));
+
+    // Reverting the turn cleanly restores all three bash-modified files.
+    let targets = log.revert_targets(Scope::Group(0), None);
+    let plan = RestorePlan::prepare(&targets, &blobs).unwrap();
+    assert_eq!(plan.conflicts().count(), 0);
+    let applied = plan.apply(false, &blobs);
+    assert!(applied.error.is_none());
+    assert!(applied.changed_since_prepare.is_empty());
+    assert_eq!(applied.changes.len(), 3);
+
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("existing.txt")).unwrap(),
+        "original line\n"
+    );
+    assert!(!cwd.join("created.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("remove_me.txt")).unwrap(),
+        "will be removed\n"
+    );
+}
+
+#[tokio::test]
+async fn failed_bash_command_still_records_partial_file_mutations() {
+    let project = tempfile::tempdir().unwrap();
+    let cwd = zp_core::project::normalize_project_path(project.path()).unwrap();
+    git_in(&cwd, &["init", "-q"]);
+    git_in(&cwd, &["config", "user.name", "test"]);
+    git_in(&cwd, &["config", "user.email", "test@example.com"]);
+    git_in(&cwd, &["config", "commit.gpgsign", "false"]);
+    git_in(&cwd, &["config", "core.autocrlf", "false"]);
+    std::fs::write(cwd.join("note.txt"), "before\n").unwrap();
+    git_in(&cwd, &["add", "."]);
+    git_in(&cwd, &["commit", "-q", "-m", "initial"]);
+
+    let faux = FauxProvider::default();
+    faux.push(call(
+        "bash",
+        json!({"command": "printf 'partial\\n' > note.txt && exit 2"}),
+    ));
+    faux.push(FauxResponse::text("Command failed."));
+
+    let blobs = BlobStore::in_memory();
+    let session = zp_session::Session::in_memory(&cwd);
+    let mut options = CodingSessionOptions::new(models(&faux), &cwd, session);
+    options.model = Some(faux.model());
+    options.blobs = Some(blobs.clone());
+    let coding = CodingSession::new(options).unwrap();
+
+    let added = coding.prompt("Run a failing command").await.unwrap();
+    let results: Vec<_> = added
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_error);
+    assert_eq!(
+        results[0].details.as_ref().unwrap().get("exitCode"),
+        Some(&json!(2))
+    );
+
+    let log = coding.change_log();
+    let files = log.files(Scope::Session);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, cwd.join("note.txt"));
+
+    let plan = RestorePlan::prepare(&log.revert_targets(Scope::Group(0), None), &blobs).unwrap();
+    assert_eq!(plan.conflicts().count(), 0);
+    let applied = plan.apply(false, &blobs);
+    assert!(applied.error.is_none());
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("note.txt")).unwrap(),
+        "before\n"
+    );
+}
