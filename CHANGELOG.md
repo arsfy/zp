@@ -1,3 +1,31 @@
+## v0.1.2 12 Dec 2026
+
+#### Subagents
+
+- The main agent can start native subagents in the background (`spawn_agent`), steer them while they work or ask follow-up questions in the same thread (`send_agent_input`), wait for any or all of them (`wait_agent`) and close finished threads (`close_agent`). Idle threads keep their context and free up a slot for other tasks.
+- Each thread keeps its original **Subagents** card across follow-ups. The card stays live after the main agent replies. Click it to inspect the full run in a side tab, or use **Cancel** to stop the current turn. File changes collected together are shown on the card of the subagent that made them.
+
+#### Tools & file changes
+
+- The agent can run interactive commands in a terminal session (`exec_command`), then send input, check for more output or stop the process (`write_stdin`). Long output keeps both the beginning and the end so the initial command output and final errors stay visible.
+- In Git projects, **Changes** now includes file edits made by shell commands, even when a command fails partway through. You can review and revert those edits without disturbing the Git staging area. Snapshot tracking skips files larger than 2 MiB.
+- The new `apply_patch` tool can create, edit, move and delete files in a single patch. ZP checks every change before writing any files.
+
+#### Context & prompt caching
+
+- Click the context indicator in the status bar to open **Context & Cache Details**. See how much space the system prompt, chat history, files and latest response use, along with the cache hit rate, estimated savings, token totals and cost.
+- ZP keeps the start of the system prompt stable so providers can reuse cached input. Changes to project instructions, skills, permissions and Plan mode are sent as incremental updates.
+
+#### Providers & models
+
+- Signing in to **OpenAI Codex** in the app or CLI now fetches the models available to your account, including models missing from the built-in list. To update an existing sign-in, choose **Refresh Models** in **Settings → Providers**.
+- Custom and newly discovered models now accept image attachments when their provider leaves the supported input types unspecified.
+
+#### Interface
+
+- Added icons for individual status bar metrics.
+- Improved Chinese, Japanese and Korean text rendering on macOS and fixed tabs and control characters appearing as missing-glyph boxes in text fields and other views.
+
 ## v0.1.1 03 Dec 2026
 
 #### Interface

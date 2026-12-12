@@ -5,7 +5,7 @@ exclude = ["third_party"]
 default-members = ["crates/zp-app"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -63,4 +63,3 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
-
