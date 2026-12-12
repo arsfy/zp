@@ -109,9 +109,38 @@ impl Default for SystemPromptOptions<'_> {
 const PREAMBLE: &str = "You are a coding assistant running inside ZP, a coding agent harness. \
                         Help users inspect files, run commands, and modify code.";
 
-/// Builds the system prompt: preamble, `<tools>`, `<rules>`, optional addendum,
-/// `<project_context>` and `<cwd>` sections.
-pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
+/// Normalizes a filesystem path to forward slashes for deterministic prompt rendering.
+pub(crate) fn normalize_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Formats project instruction files for `<project_context>` and incremental context updates.
+pub(crate) fn format_project_context(context_files: &[ContextFile]) -> Option<String> {
+    if context_files.is_empty() {
+        return None;
+    }
+    let mut text = String::from("Project-specific instructions and guidelines:");
+    for file in context_files {
+        text.push_str(&format!(
+            "\n\n<project_instructions path=\"{}\">\n{}\n</project_instructions>",
+            normalize_path(&file.path),
+            file.content.trim_end()
+        ));
+    }
+    Some(text)
+}
+
+/// Formats the session scratch directory instruction.
+pub(crate) fn format_scratch_directory(path: &Path) -> String {
+    format!(
+        "Use {} for temporary files specific to this session. Use literal paths for shell cleanup.",
+        path.display()
+    )
+}
+
+/// Builds the static, cache-stable portion of the system prompt: preamble (or custom
+/// prompt), `<tools>`, `<rules>`, and optional `<addendum>`.
+pub fn build_static_system_prompt(options: &SystemPromptOptions<'_>) -> String {
     let mut sections: Vec<(&str, String)> = Vec::new();
     let preamble = match options.custom_prompt {
         Some(custom) => custom.to_owned(),
@@ -131,15 +160,19 @@ pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
     if let Some(append) = options.append.filter(|text| !text.trim().is_empty()) {
         sections.push(("addendum", append.trim().to_owned()));
     }
-    if !options.context_files.is_empty() {
-        let mut text = String::from("Project-specific instructions and guidelines:");
-        for file in options.context_files {
-            text.push_str(&format!(
-                "\n\n<project_instructions path=\"{}\">\n{}\n</project_instructions>",
-                file.path.to_string_lossy().replace('\\', "/"),
-                file.content.trim_end()
-            ));
-        }
+
+    let mut prompt = preamble;
+    for (name, body) in sections {
+        prompt.push_str(&format!("\n\n<{name}>\n{body}\n</{name}>"));
+    }
+    prompt
+}
+
+/// Builds the dynamic environment sections of the system prompt: `<project_context>`,
+/// `<skills>`, `<session_scratch>`, and `<cwd>`.
+pub fn build_environment_context(options: &SystemPromptOptions<'_>) -> String {
+    let mut sections: Vec<(&str, String)> = Vec::new();
+    if let Some(text) = format_project_context(options.context_files) {
         sections.push(("project_context", text));
     }
     if let Some(skills) = options.skills.filter(|text| !text.trim().is_empty()) {
@@ -149,19 +182,25 @@ pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
         .scratch_directory
         .filter(|_| options.tools.iter().any(|tool| tool.name() == "bash"))
     {
-        sections.push((
-            "session_scratch",
-            format!(
-                "Use {} for temporary files specific to this session. Use literal paths for shell cleanup.",
-                path.display()
-            ),
-        ));
+        sections.push(("session_scratch", format_scratch_directory(path)));
     }
-    sections.push(("cwd", options.cwd.to_string_lossy().replace('\\', "/")));
+    sections.push(("cwd", normalize_path(options.cwd)));
 
-    let mut prompt = preamble;
-    for (name, body) in sections {
-        prompt.push_str(&format!("\n\n<{name}>\n{body}\n</{name}>"));
+    sections
+        .into_iter()
+        .map(|(name, body)| format!("<{name}>\n{body}\n</{name}>"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Builds the system prompt: preamble, `<tools>`, `<rules>`, optional addendum,
+/// `<project_context>` and `<cwd>` sections.
+pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
+    let mut prompt = build_static_system_prompt(options);
+    let environment = build_environment_context(options);
+    if !environment.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&environment);
     }
     prompt
 }
@@ -248,5 +287,39 @@ mod tests {
             ..SystemPromptOptions::default()
         });
         assert_eq!(custom, "Custom.\n\n<cwd>\n/work/app\n</cwd>");
+    }
+
+    #[test]
+    fn static_and_environment_helpers_compose_full_system_prompt() {
+        let cwd = Path::new("/work/app");
+        let tools = zp_tools::coding_tools(cwd);
+        let files = [ContextFile {
+            path: PathBuf::from("/work/app/AGENTS.md"),
+            content: "Run tests.\n".into(),
+        }];
+        let scratch = Path::new("/tmp/zp-session-123");
+        let options = SystemPromptOptions {
+            cwd,
+            tools: &tools,
+            context_files: &files,
+            append: Some("Stay concise."),
+            skills: Some("<available_skills/>"),
+            scratch_directory: Some(scratch),
+            ..SystemPromptOptions::default()
+        };
+        let static_part = build_static_system_prompt(&options);
+        let env_part = build_environment_context(&options);
+        assert!(static_part.contains("<tools>"));
+        assert!(static_part.contains("<addendum>\nStay concise.\n</addendum>"));
+        assert!(!static_part.contains("<project_context>"));
+        assert!(!static_part.contains("<cwd>"));
+        assert!(env_part.contains("<project_context>"));
+        assert!(env_part.contains("<skills>\n<available_skills/>\n</skills>"));
+        assert!(env_part.contains("<session_scratch>"));
+        assert!(env_part.ends_with("<cwd>\n/work/app\n</cwd>"));
+        assert_eq!(
+            format!("{static_part}\n\n{env_part}"),
+            build_system_prompt(&options)
+        );
     }
 }

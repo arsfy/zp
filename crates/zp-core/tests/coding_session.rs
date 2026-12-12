@@ -798,3 +798,232 @@ async fn failed_bash_command_still_records_partial_file_mutations() {
         "before\n"
     );
 }
+
+#[tokio::test]
+async fn setup_time_mutations_update_system_prompt_before_first_response() {
+    struct NoopApprover;
+    impl zp_core::permissions::Approver for NoopApprover {
+        fn approve(
+            &self,
+            _request: zp_core::permissions::PermissionRequest,
+        ) -> futures::future::BoxFuture<'static, zp_core::permissions::Decision> {
+            Box::pin(async { zp_core::permissions::Decision::Allow })
+        }
+    }
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let temp_root = tempfile::tempdir().unwrap();
+    let shared_temp = temp_root.path().canonicalize().unwrap();
+    std::fs::write(root.join("AGENTS.md"), "Always check edge cases.").unwrap();
+
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::text("turn 1 answer"));
+    let models = models(&faux);
+    let gate = Arc::new(zp_core::permissions::PermissionGate::new(
+        zp_core::permissions::PermissionPolicy {
+            mode: zp_core::permissions::PermissionMode::Ask,
+            root: root.clone(),
+            temp_directories: vec![shared_temp.clone()],
+            ..zp_core::permissions::PermissionPolicy::default()
+        },
+        Arc::new(NoopApprover),
+        models.clone(),
+    ));
+
+    let mut options =
+        CodingSessionOptions::new(models, &root, zp_session::Session::in_memory(&root));
+    options.model = Some(faux.model());
+    options.permissions = Some(gate);
+    options.trusted = false;
+    let coding = CodingSession::new(options).unwrap();
+
+    assert!(!coding.is_prompt_prefix_frozen());
+    assert!(!coding.has_pending_context_update());
+    assert!(!coding.system_prompt().contains("Always check edge cases."));
+    assert!(coding.system_prompt().contains("<session_scratch>"));
+
+    // Setup-time mutations before turn 1 directly update system_prompt without queueing deltas.
+    coding.set_trusted(true);
+    assert!(coding.system_prompt().contains("Always check edge cases."));
+    coding.set_permission_policy(zp_core::permissions::PermissionPolicy {
+        mode: zp_core::permissions::PermissionMode::FullAuto,
+        root: root.clone(),
+        temp_directories: Vec::new(),
+        ..zp_core::permissions::PermissionPolicy::default()
+    });
+    assert!(!coding.system_prompt().contains("<session_scratch>"));
+    coding.set_plan_mode(true);
+    assert!(coding.system_prompt().contains("<plan_mode>"));
+    assert!(!coding.has_pending_context_update());
+
+    coding.prompt("initial prompt").await.unwrap();
+    assert!(coding.is_prompt_prefix_frozen());
+    assert!(!coding.has_pending_context_update());
+
+    let first_request = &faux.requests()[0];
+    assert_eq!(first_request.messages.len(), 1);
+    assert_eq!(
+        first_request.system_prompt.as_deref(),
+        Some(coding.system_prompt().as_str())
+    );
+}
+
+#[tokio::test]
+async fn post_turn_mutations_preserve_system_prompt_prefix_and_emit_incremental_updates() {
+    struct NoopApprover;
+    impl zp_core::permissions::Approver for NoopApprover {
+        fn approve(
+            &self,
+            _request: zp_core::permissions::PermissionRequest,
+        ) -> futures::future::BoxFuture<'static, zp_core::permissions::Decision> {
+            Box::pin(async { zp_core::permissions::Decision::Allow })
+        }
+    }
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    std::fs::write(root.join("AGENTS.md"), "Follow the workspace style.").unwrap();
+
+    let faux = FauxProvider::default();
+    faux.push(FauxResponse::text("turn 1 reply"));
+    faux.push(FauxResponse::text("turn 2 reply"));
+    faux.push(FauxResponse::text("turn 3 reply"));
+    faux.push(FauxResponse::text("turn 4 reply"));
+    let models = models(&faux);
+    let gate = Arc::new(zp_core::permissions::PermissionGate::new(
+        zp_core::permissions::PermissionPolicy {
+            mode: zp_core::permissions::PermissionMode::Ask,
+            root: root.clone(),
+            ..zp_core::permissions::PermissionPolicy::default()
+        },
+        Arc::new(NoopApprover),
+        models.clone(),
+    ));
+
+    let mut options =
+        CodingSessionOptions::new(models, &root, zp_session::Session::in_memory(&root));
+    options.model = Some(faux.model());
+    options.permissions = Some(gate);
+    options.trusted = false;
+    let coding = CodingSession::new(options).unwrap();
+
+    // Turn 1 establishes the cached system prompt prefix.
+    coding.prompt("turn 1 prompt").await.unwrap();
+    assert!(coding.is_prompt_prefix_frozen());
+    let turn1_system = faux.requests()[0].system_prompt.clone().unwrap();
+    assert!(!turn1_system.contains("Follow the workspace style."));
+    assert!(!turn1_system.contains("<plan_mode>"));
+
+    // Mutate runtime state after turn 1 completes.
+    coding.set_plan_mode(true);
+    coding.set_permission_policy(zp_core::permissions::PermissionPolicy {
+        mode: zp_core::permissions::PermissionMode::AutoEdit,
+        root: root.clone(),
+        ..zp_core::permissions::PermissionPolicy::default()
+    });
+    coding.set_trusted(true);
+    let mut updated_resources = zp_core::resources::Resources::default();
+    updated_resources.skills.push(zp_core::resources::Skill {
+        name: "release".into(),
+        description: "Cut a release".into(),
+        path: root.join(".zp/skills/release/SKILL.md"),
+        disable_model_invocation: false,
+        source: zp_core::resources::Source::Project,
+    });
+    coding.set_resources(Arc::new(updated_resources));
+
+    // Frozen system prompt stays byte-identical while updates are queued.
+    assert_eq!(coding.system_prompt(), turn1_system);
+    assert_eq!(
+        coding.agent().system_prompt().as_deref(),
+        Some(turn1_system.as_str())
+    );
+    assert!(coding.has_pending_context_update());
+
+    // Turn 2 sends the exact same system prompt and injects one coalesced update message
+    // right before turn 2's user prompt.
+    coding.prompt("turn 2 prompt").await.unwrap();
+    assert!(!coding.has_pending_context_update());
+
+    let requests = faux.requests();
+    assert_eq!(
+        requests[1].system_prompt.as_deref(),
+        Some(turn1_system.as_str()),
+        "turn 2 must keep the system prompt byte-identical"
+    );
+    assert_eq!(requests[1].messages.len(), 4);
+    let Message::User(update_msg) = &requests[1].messages[2] else {
+        panic!("expected incremental context update user message before turn 2 prompt");
+    };
+    let update_text = text(&update_msg.content);
+    assert!(update_text.contains("<permissions_update>"));
+    assert!(update_text.contains("auto-edit"));
+    assert!(update_text.contains("<project_context_update>"));
+    assert!(update_text.contains("Follow the workspace style."));
+    assert!(update_text.contains("<skills_update>"));
+    assert!(update_text.contains("<name>release</name>"));
+    assert!(update_text.contains("<plan_mode>"));
+    let Message::User(turn2_user) = &requests[1].messages[3] else {
+        panic!("expected turn 2 prompt last");
+    };
+    assert_eq!(text(&turn2_user.content), "turn 2 prompt");
+
+    // Verify persisted transcript stores the custom message with structured details and display=false.
+    let transcript = coding.agent().messages();
+    assert_eq!(transcript, coding.session().context().messages);
+    let AgentMessage::Custom(custom) = &transcript[2] else {
+        panic!("expected CustomMessage at index 2");
+    };
+    assert_eq!(
+        custom.custom_type,
+        zp_core::context_updates::CONTEXT_UPDATE_TYPE
+    );
+    assert!(!custom.display);
+    assert_eq!(
+        custom.details,
+        Some(json!({ "changed": ["permissions", "projectContext", "skills", "planMode"] }))
+    );
+
+    // Turn 3 with no new changes preserves the exact prefix from turn 2 without duplicating updates.
+    coding.prompt("turn 3 prompt").await.unwrap();
+    let requests = faux.requests();
+    assert_eq!(
+        requests[2].system_prompt.as_deref(),
+        Some(turn1_system.as_str())
+    );
+    assert_eq!(requests[2].messages.len(), 6);
+    assert_eq!(requests[2].messages[..4], requests[1].messages[..4]);
+    let Message::User(turn3_user) = &requests[2].messages[5] else {
+        panic!("expected turn 3 prompt last");
+    };
+    assert_eq!(text(&turn3_user.content), "turn 3 prompt");
+
+    // Leaving plan mode before turn 4 emits an exit notice while still keeping system_prompt frozen.
+    coding.set_plan_mode(false);
+    assert!(coding.has_pending_context_update());
+    coding.prompt("turn 4 prompt").await.unwrap();
+    let requests = faux.requests();
+    assert_eq!(
+        requests[3].system_prompt.as_deref(),
+        Some(turn1_system.as_str())
+    );
+    assert_eq!(requests[3].messages.len(), 9);
+    let Message::User(exit_msg) = &requests[3].messages[7] else {
+        panic!("expected plan mode exit update before turn 4 prompt");
+    };
+    assert!(text(&exit_msg.content).contains(zp_core::context_updates::PLAN_MODE_DISABLED_NOTICE));
+
+    // Branching back before turn 1 unfreezes the prompt prefix and rebuilds system_prompt.
+    let first_entry_id = coding.context_entry_ids()[0].clone();
+    coding.branch_before(&first_entry_id).unwrap();
+    assert!(!coding.is_prompt_prefix_frozen());
+    assert!(!coding.has_pending_context_update());
+    assert!(
+        coding
+            .system_prompt()
+            .contains("Follow the workspace style.")
+    );
+    assert!(coding.system_prompt().contains("<name>release</name>"));
+    assert!(!coding.system_prompt().contains("<plan_mode>"));
+}

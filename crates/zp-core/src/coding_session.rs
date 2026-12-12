@@ -19,6 +19,7 @@ use zp_session::{COMPACTION_SUMMARY_TYPE, EntryData, Session, SessionEntry};
 use crate::changes::{ChangeLog, RestoreSource, restore_message_with_sources};
 use crate::checkpoint::{BlobStore, RecordedChange, store_tool_change};
 use crate::compaction::{self, CompactionSettings};
+use crate::context_updates::{DynamicContext, PromptCacheState};
 use crate::permissions::{PermissionGate, PermissionPolicy, ToolKind};
 use crate::plan::{self, SubmitPlan};
 use crate::resources::Resources;
@@ -46,6 +47,7 @@ pub struct CodingHooks {
     pub(crate) subagent: Option<Arc<SubagentTool>>,
     planning: bool,
     compaction: CompactionState,
+    cache_state: Arc<Mutex<PromptCacheState>>,
 }
 
 impl AgentHooks for CodingHooks {
@@ -164,6 +166,32 @@ impl AgentHooks for CodingHooks {
                 details: Some(details),
                 ..ToolResultOverride::default()
             })
+        })
+    }
+
+    fn transform_context<'a>(
+        &'a self,
+        messages: &'a [AgentMessage],
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
+        let update = self
+            .cache_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .peek_update();
+        Box::pin(async move {
+            let update = update?;
+            let mut transformed = messages.to_vec();
+            if matches!(
+                transformed.last(),
+                Some(AgentMessage::Llm(Message::User(_)))
+            ) {
+                let index = transformed.len() - 1;
+                transformed.insert(index, AgentMessage::Custom(update));
+            } else {
+                transformed.push(AgentMessage::Custom(update));
+            }
+            Some(transformed)
         })
     }
 
@@ -351,6 +379,7 @@ pub struct CodingSession {
     cwd: PathBuf,
     system_prompt: Mutex<String>,
     prompt_inputs: Mutex<PromptInputs>,
+    cache_state: Arc<Mutex<PromptCacheState>>,
     blobs: BlobStore,
     shadow: Arc<ShadowTurnTracker>,
     permissions: Option<Arc<PermissionGate>>,
@@ -489,6 +518,7 @@ impl CodingHooks {
         subagent: Option<&Arc<SubagentTool>>,
         planning: bool,
         compaction: &CompactionState,
+        cache_state: &Arc<Mutex<PromptCacheState>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             blobs: blobs.clone(),
@@ -498,6 +528,7 @@ impl CodingHooks {
             subagent: subagent.cloned(),
             planning,
             compaction: compaction.clone(),
+            cache_state: cache_state.clone(),
         })
     }
 }
@@ -605,6 +636,9 @@ impl CodingSession {
         let enabled_tools = with_session_tools(tools.clone(), asker.as_ref(), subagent.as_ref());
         let context_files = context_files(&cwd, global_context_dir.as_deref(), trusted);
         let skills = resources.skills_prompt();
+        let scratch_directory = permissions
+            .as_deref()
+            .and_then(PermissionGate::scratch_directory);
         let system_prompt = build_system_prompt(&SystemPromptOptions {
             cwd: &cwd,
             tools: &enabled_tools,
@@ -612,11 +646,17 @@ impl CodingSession {
             custom_prompt: custom_system_prompt.as_deref(),
             append: append_system_prompt.as_deref(),
             skills: Some(&skills),
-            scratch_directory: permissions
-                .as_deref()
-                .and_then(PermissionGate::scratch_directory)
-                .as_deref(),
+            scratch_directory: scratch_directory.as_deref(),
         });
+        let cache_state = Arc::new(Mutex::new(PromptCacheState::new(DynamicContext {
+            cwd: cwd.clone(),
+            permission_mode: permissions.as_deref().map(|gate| gate.policy().mode),
+            scratch_directory,
+            trusted,
+            context_files,
+            skills_prompt: skills,
+            plan_mode: false,
+        })));
 
         let session_id = session.id().to_owned();
         let compaction = CompactionState {
@@ -638,6 +678,7 @@ impl CodingSession {
             subagent.as_ref(),
             false,
             &compaction,
+            &cache_state,
         );
         agent_options.request_options = StreamOptions {
             session_id: Some(session_id),
@@ -674,6 +715,7 @@ impl CodingSession {
                 trusted,
                 resources,
             }),
+            cache_state,
             blobs,
             shadow,
             permissions,
@@ -782,6 +824,38 @@ impl CodingSession {
             .clone()
     }
 
+    /// Whether the current branch already has a completed assistant response, freezing the
+    /// system prompt prefix so prompt caches stay warm.
+    pub fn is_prompt_prefix_frozen(&self) -> bool {
+        self.has_established_cache()
+    }
+
+    /// Whether runtime context changes are queued to be emitted before the next model request.
+    pub fn has_pending_context_update(&self) -> bool {
+        self.cache_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .has_pending()
+    }
+
+    fn has_established_cache(&self) -> bool {
+        self.agent.messages().iter().any(|message| {
+            message.as_assistant().is_some_and(|assistant| {
+                !matches!(
+                    assistant.stop_reason,
+                    StopReason::Error | StopReason::Aborted
+                )
+            })
+        })
+    }
+
+    fn is_planning(&self) -> bool {
+        self.tool_inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .planning
+    }
+
     /// Permission checks, if any.
     pub fn permissions(&self) -> Option<&Arc<PermissionGate>> {
         self.permissions.as_ref()
@@ -791,7 +865,7 @@ impl CodingSession {
     pub fn set_permission_policy(&self, policy: PermissionPolicy) {
         if let Some(permissions) = &self.permissions {
             permissions.set_policy(policy);
-            self.rebuild_system_prompt();
+            self.sync_prompt_state(self.is_planning());
         }
     }
 
@@ -802,7 +876,7 @@ impl CodingSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .trusted = trusted;
-        self.rebuild_system_prompt();
+        self.sync_prompt_state(self.is_planning());
     }
 
     /// Replaces the prompt templates and skills (e.g. after files changed).
@@ -811,7 +885,7 @@ impl CodingSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .resources = resources;
-        self.rebuild_system_prompt();
+        self.sync_prompt_state(self.is_planning());
     }
 
     /// The prompt templates and skills in use.
@@ -896,9 +970,10 @@ impl CodingSession {
                 subagent,
                 inputs.planning,
                 &self.compaction,
+                &self.cache_state,
             ),
         );
-        self.rebuild_system_prompt();
+        self.sync_prompt_state(inputs.planning);
     }
 
     /// What subagent call `call_id` did: live from this process, else its stored
@@ -932,7 +1007,46 @@ impl CodingSession {
             .unwrap_or_else(|| input.to_owned())
     }
 
-    fn rebuild_system_prompt(&self) {
+    fn sync_prompt_state(&self, planning: bool) {
+        if self.has_established_cache() {
+            let dynamic = self.dynamic_context(planning);
+            self.cache_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update(dynamic);
+        } else {
+            self.rebuild_system_prompt(planning);
+        }
+    }
+
+    fn dynamic_context(&self, planning: bool) -> DynamicContext {
+        let inputs = self
+            .prompt_inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let files = context_files(
+            &self.cwd,
+            inputs.global_context_dir.as_deref(),
+            inputs.trusted,
+        );
+        let skills = inputs.resources.skills_prompt();
+        let trusted = inputs.trusted;
+        drop(inputs);
+        DynamicContext {
+            cwd: self.cwd.clone(),
+            permission_mode: self.permissions.as_deref().map(|gate| gate.policy().mode),
+            scratch_directory: self
+                .permissions
+                .as_deref()
+                .and_then(PermissionGate::scratch_directory),
+            trusted,
+            context_files: files,
+            skills_prompt: skills,
+            plan_mode: planning,
+        }
+    }
+
+    fn rebuild_system_prompt(&self, planning: bool) {
         let inputs = self
             .prompt_inputs
             .lock()
@@ -944,6 +1058,10 @@ impl CodingSession {
             inputs.trusted,
         );
         let skills = inputs.resources.skills_prompt();
+        let scratch_directory = self
+            .permissions
+            .as_deref()
+            .and_then(PermissionGate::scratch_directory);
         let mut prompt = build_system_prompt(&SystemPromptOptions {
             cwd: &self.cwd,
             tools: &tools,
@@ -951,18 +1069,29 @@ impl CodingSession {
             custom_prompt: inputs.custom_system_prompt.as_deref(),
             append: inputs.append_system_prompt.as_deref(),
             skills: Some(&skills),
-            scratch_directory: self
-                .permissions
-                .as_deref()
-                .and_then(PermissionGate::scratch_directory)
-                .as_deref(),
+            scratch_directory: scratch_directory.as_deref(),
         });
-        if tools.iter().any(|tool| tool.name() == plan::SUBMIT_PLAN) {
+        let in_plan_mode = planning || tools.iter().any(|tool| tool.name() == plan::SUBMIT_PLAN);
+        if in_plan_mode {
             prompt.push_str("\n\n<plan_mode>\n");
             prompt.push_str(plan::INSTRUCTIONS);
             prompt.push_str("\n</plan_mode>");
         }
+        let trusted = inputs.trusted;
         drop(inputs);
+        let dynamic = DynamicContext {
+            cwd: self.cwd.clone(),
+            permission_mode: self.permissions.as_deref().map(|gate| gate.policy().mode),
+            scratch_directory,
+            trusted,
+            context_files: files,
+            skills_prompt: skills,
+            plan_mode: in_plan_mode,
+        };
+        self.cache_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reset(dynamic);
         self.agent.set_system_prompt(Some(prompt.clone()));
         *self
             .system_prompt
@@ -975,7 +1104,39 @@ impl CodingSession {
         &self,
         input: impl Into<PromptInput>,
     ) -> Result<Vec<AgentMessage>, AgentError> {
-        self.agent.prompt(input).await
+        let PromptInput(mut messages) = input.into();
+        if messages.is_empty() {
+            return Err(AgentError::EmptyPrompt);
+        }
+        if self.agent.is_streaming() {
+            return Err(AgentError::Busy);
+        }
+        if self.agent.model().is_none() {
+            return Err(AgentError::NoModel);
+        }
+        let taken = {
+            let mut cache = self
+                .cache_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let previous = cache.last_sent().clone();
+            cache.take_update().map(|update| (update, previous))
+        };
+        if let Some((ref update, _)) = taken {
+            messages.insert(0, AgentMessage::Custom(update.clone()));
+        }
+        match self.agent.prompt(PromptInput(messages)).await {
+            Ok(added) => Ok(added),
+            Err(error) => {
+                if let Some((_, previous)) = taken {
+                    self.cache_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .restore_after_failed_start(previous);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Switches the model for future runs and records it.
@@ -1017,6 +1178,9 @@ impl CodingSession {
             session.context().messages
         };
         self.agent.set_messages(messages);
+        if !self.has_established_cache() {
+            self.rebuild_system_prompt(self.is_planning());
+        }
         Ok(())
     }
 
@@ -1040,6 +1204,9 @@ impl CodingSession {
             session.context().messages
         };
         self.agent.set_messages(messages);
+        if !self.has_established_cache() {
+            self.rebuild_system_prompt(self.is_planning());
+        }
         Ok(())
     }
 
